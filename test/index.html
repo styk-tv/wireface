@@ -572,7 +572,7 @@ group('sound start', async t => {
   for (let i = 0; i < tone.length; i++) { const tt = i / RATE; tone[i] = 0.14 * (Math.sin(2 * Math.PI * 300 * tt) + Math.sin(2 * Math.PI * 600 * tt) + Math.sin(2 * Math.PI * 1200 * tt) + Math.sin(2 * Math.PI * 2400 * tt)); }
   // one second of it as twenty 50 ms chunks, paced like a sender. Reports each
   // chunk's start, which of them joined a queue, and the lips against the sound.
-  async function say(run) {
+  async function say(run, wf = m.wf) {
     const first = starts.length, joins = []; let tOn = null;
     const stopAt = performance.now() + 5000;
     const watch = (async () => { while (tOn === null && performance.now() < stopAt) { await frame(); if (wf.getChannel('jawOpen') >= 0.05) tOn = performance.now(); } })();
@@ -603,6 +603,26 @@ group('sound start', async t => {
   t.check('the first run joins as cleanly as the next', cold.seams >= 10 && cold.worst < 1 && warm.worst < 1, [cold, warm]);
   t.check('the first run\'s lips lead its sound as the next run\'s do', Math.abs(cold.on - warm.on) <= 2 * F + 10, [cold.on, warm.on, F]);
   wf.dispose();
+
+  // an output that is slow to start (Linux; a null device): the first pairing
+  // of its clock with the page clock is a whole device buffer away from every
+  // one after it. A run placed by that reading has its first chunks in the
+  // wrong place, and the ones after them land on top of them or leave a gap.
+  { const realTs = AudioContext.prototype.getOutputTimestamp, firstOf = new WeakMap();
+    AudioContext.prototype.getOutputTimestamp = function () {
+      const ts = realTs.call(this);
+      if (!(ts.contextTime > 0 && ts.performanceTime > 0)) return ts;
+      if (!firstOf.has(this)) firstOf.set(this, ts.contextTime);
+      return ts.contextTime === firstOf.get(this) ? { contextTime: ts.contextTime, performanceTime: ts.performanceTime - 30 } : ts;
+    };
+    const s = mount();
+    const slow = await say('slow-start', s.wf);
+    AudioContext.prototype.getOutputTimestamp = realTs;
+    WF.measurements['first run where the clock\'s first reading is 30 ms off: worst join, samples / onset, ms'] = `${slow.worst.toFixed(2)} / ${slow.on}`;
+    t.check('where the audio clock\'s first reading is off, the first run is not placed by it: it joins as cleanly', slow.n === CHUNKS && slow.seams >= 10 && slow.worst < 1, slow);
+    t.check('…and its lips lead its sound as any run\'s do', Math.abs(slow.on - warm.on) <= 2 * F + 10, [slow.on, warm.on, F]);
+    s.wf.dispose();
+  }
 
   // a person cuts in while the first run is still waiting for the clock
   { const c = mount(), before = starts.length, spoke = [];

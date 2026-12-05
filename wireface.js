@@ -299,6 +299,7 @@
   const HOP_MS = 1000 * AN_HOP / AN_RATE;
   const SEAM_DRIFT = 0.02;   // seconds the audio clock may run from the page clock before a chunk is re-placed
   const SEAM_FADE = 0.005;   // seconds two audible chunks of a run overlap, crossfading
+  const PAIR_STILL = 5;      // ms two readings of the audio clock may differ and still be the same pairing
   const CLOCK_WAIT = 2000;   // ms an audible run waits for an output device that is starting
   const CLOCK_REFUSED = 300; // …and for a context the browser will not start (no user gesture yet)
   const FFT_REV = new Uint16Array(FFT_N), FFT_COS = new Float32Array(FFT_N / 2), FFT_SIN = new Float32Array(FFT_N / 2);
@@ -1812,6 +1813,7 @@
       held: [], heldSecs: 0,          // audible chunks waiting for the audio clock, in order
       heldAt: 0, heldTimer: 0,        // when the wait began; the timer that ends it
       noClock: false,                 // the wait ran out: lips only, until the clock can be read
+      paired: false, pairAt: 0, pairOff: 0,   // the audio clock's pairing with the page clock: settled; the last reading's time and offset
     };
     const _mix = new Float32Array(9);
     const queuedSeconds = () => Math.max(0, (tl.end - performance.now()) / 1000);
@@ -1850,14 +1852,24 @@
     /* Can the audio clock be read? A context that was just made says "running"
        at once, but its clock stands still while the output device starts —
        75 ms as a rule, most of a second on a cold device — and only then does
-       getOutputTimestamp pair it with the page clock. From its first reading
-       that pairing is accurate; before it, when a chunk will sound is a guess. */
+       getOutputTimestamp pair it with the page clock. The first pairing it
+       gives is not to be trusted: where the output is slow to start (Linux, a
+       null device) it is a whole device buffer — 20 ms — away from every one
+       after it. So the clock can be read once two readings in a row agree;
+       before that, when a chunk will sound is a guess. */
     function audioClockReady() {
       ensureAudioCtx();
       let ok = false;
-      if (audioCtx.state === 'running') {
-        if (!audioCtx.getOutputTimestamp) ok = audioCtx.currentTime > 0;
-        else { const ts = audioCtx.getOutputTimestamp(); ok = ts.contextTime > 0 && ts.performanceTime > 0; }
+      if (audioCtx.state !== 'running') { tl.paired = false; tl.pairAt = 0; }
+      else if (!audioCtx.getOutputTimestamp) ok = audioCtx.currentTime > 0;
+      else if (tl.paired) ok = true;
+      else {
+        const ts = audioCtx.getOutputTimestamp();
+        if (ts.contextTime > 0 && ts.performanceTime > 0 && ts.contextTime !== tl.pairAt) {
+          const off = ts.performanceTime - ts.contextTime * 1000;   // the page-clock time of audio time 0, by this reading
+          ok = tl.paired = tl.pairAt > 0 && Math.abs(off - tl.pairOff) < PAIR_STILL;
+          tl.pairAt = ts.contextTime; tl.pairOff = off;
+        }
       }
       if (ok) tl.noClock = false;
       return ok;

@@ -6,7 +6,29 @@ Versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
-## [1.4.0] — 2026-12-05
+## [1.4.1] — 2026-12-05
+
+The release that carries 1.4.0's work. The `v1.4.0` tag was never published:
+the publish gate ran the suite on a Linux runner and refused it, for the fault
+fixed here.
+
+### Fixed
+- **The first streamed run of an instance could carry a 20 ms step in its sound
+  on Linux.** An audible run waits for the audio clock before its chunks are
+  placed, and took the clock's first reading as good. Where the output is slow
+  to start — Chromium on Linux, a null output device — that first pairing of
+  the audio clock with the page clock is a whole device buffer away from every
+  one after it (measured: 20.0–21.4 ms from the rest, which stay within 5 ms of
+  each other; on macOS every reading agrees to 0.1 ms). The run's first chunks
+  were placed by it, and the chunks after them, placed properly, overlapped
+  them or left a gap; its sound also started that much off its lips. The run
+  now waits until two readings in a row agree, within 5 ms — one more 10 ms
+  step before the first run of an instance starts. A context that is brand new
+  can no longer be taken as ready on its first reading either, which made a
+  run cut at once sometimes sound for an instant. Covered by a new check that
+  gives the clock a first reading 30 ms off.
+
+## [1.4.0] — 2026-12-05 (tagged, not published)
 
 Two lip-sync methods, the shape of the lips, and a rebuilt editor. Additive:
 every 1.3 call keeps its signature and meaning, and at their defaults the new
@@ -615,7 +637,8 @@ Initial release.
 - CDN distribution via jsDelivr + unpkg, both indented (`wireface.js`) and
   minified (`dist/wireface.min.js`) flavors.
 
-[Unreleased]: https://github.com/styk-tv/wireface/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/styk-tv/wireface/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/styk-tv/wireface/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/styk-tv/wireface/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/styk-tv/wireface/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/styk-tv/wireface/compare/v1.1.5...v1.2.0
