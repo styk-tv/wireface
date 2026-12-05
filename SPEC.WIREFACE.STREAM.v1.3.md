@@ -96,7 +96,18 @@ Rules:
 4. A chunk whose time has already passed is not replayed: its past part is
    skipped, lips and sound alike.
 5. With `audible`, the sound is scheduled for the same instant, compensated
-   for the output device's latency where the browser reports it.
+   for the output device's latency where the browser reports it. Chunks that
+   continue a run are butted sample to sample and overlap by 5 ms,
+   crossfading, so a join leaves no click at any chunk rate.
+6. The first audible chunk of an instance creates its `AudioContext`, and a
+   new context cannot say when a chunk will sound until its output device has
+   started — typically 75 ms, up to a second on a cold device. Audible chunks
+   that arrive before then are held, in order, and queued the moment the
+   clock can be read, as if they had just arrived: the run starts that much
+   later, whole, lips and sound together. The seconds `pushAudio` returns
+   include what is held. If the context does not start — the browser is
+   waiting for a user gesture — the lips go on alone after 0.3 s, and no
+   sound is scheduled until the clock can be read.
 
 ---
 
@@ -199,11 +210,15 @@ roughly, tune with `lead`: raise it if the lips look late, lower it if early.
 ## 6. The analysis is the same one
 
 `pushAudio` computes, on the samples, what an `AnalyserNode` with
-`fftSize 1024` and `smoothingTimeConstant 0.4` reports at 60 frames a second:
+`fftSize 1024` and the `smoothingTimeConstant` of the lip-sync method in use
+(`0.4` unless `setLipSync()` changed it) reports at 60 frames a second:
 the latest 1024 samples at 48 kHz, Blackman window, magnitude over N, smoothed
 across frames, in dB, mapped −100 … −30 dB onto 0 … 255. Chunks at other rates
 are resampled to 48 kHz first. The five band energies then go through the same
-viseme allocation as `loadAudio()`/`play()` and `attachAudio()`.
+viseme allocation as `loadAudio()`/`play()` and `attachAudio()`. The `classic`
+method also reads the loudness of the waveform; `pushAudio` takes it from the
+same 1024 samples, in the bytes `getByteTimeDomainData` gives. A chunk is
+analysed with the lip-sync settings in force when it is pushed.
 
 Between two lip frames the render loop interpolates, so the lips are as smooth
 at 50 or 120 fps as at 60.

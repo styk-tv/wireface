@@ -279,11 +279,12 @@ wf.loadPreset(design);                                 // the same face
   "createdAt": "2026-11-24T13:11:40.512Z",
   "renderConfig": { "meshCols": 19, "backgroundColor": "#0d0707", … },   // every renderConfig field
   "channelGains": { "jawOpen": 1.4 },                                     // only gains that are not 1
-  "activeMood": "neutral"                                                  // the face's persona (§2.5)
+  "activeMood": "neutral",                                                 // the face's persona (§2.5)
+  "lipSync": { "method": "blend", "blend": { … }, "classic": { … } }      // lip-sync method and tuning, as getLipSync() returns it
 }
 ```
 
-It is about 1.2 kB of JSON. Extra top-level keys (`id`, `name`, your own) are
+It is about 1.5 kB of JSON. Extra top-level keys (`id`, `name`, your own) are
 ignored by `loadPreset()`, so a page may add its own bookkeeping. Behaviour
 recipes are **not** part of a design; store them beside it and apply them with
 `defineBehaviours()`.

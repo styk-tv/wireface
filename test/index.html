@@ -201,7 +201,7 @@ group('designs', async t => {
   t.check('a preset without a background keeps the current one', wf.getRenderConfig().backgroundColor === '#1a2b4c');
   wf.setRenderConfig({ meshCols: 13, scaleEyes: 1.2 }); wf.setMood('angry'); wf.setChannelGain('jawOpen', 1.4);
   const design = JSON.parse(JSON.stringify(wf.getPreset()));
-  t.check('getPreset has the preset shape and nothing else', JSON.stringify(Object.keys(design)) === JSON.stringify(['version', 'createdAt', 'renderConfig', 'channelGains', 'activeMood']), Object.keys(design));
+  t.check('getPreset has the preset shape and nothing else', JSON.stringify(Object.keys(design)) === JSON.stringify(['version', 'createdAt', 'renderConfig', 'channelGains', 'activeMood', 'lipSync']), Object.keys(design));
   t.check('channelGains holds only the gains that are not 1', JSON.stringify(design.channelGains) === '{"jawOpen":1.4}', design.channelGains);
   const m2 = mount(120); m2.wf.loadPreset(design);
   const a = wf.getRenderConfig(), b = m2.wf.getRenderConfig();
@@ -260,6 +260,27 @@ group('moods', async t => {
   wf.setBehaviour('important', { glide: 0.1 });
   t.check('the behaviour "important" shows it too', await until(() => near(g('jawOpen'), 0.5, 0.04), 3000), g('jawOpen'));
   wf.dispose();
+});
+
+group('blink', async t => {
+  const a = mount(), s = mount(120);
+  const g = n => a.wf.getChannel(n), z = n => s.wf.getChannel(n);
+  s.wf.setRenderConfig({ moodTransitionTime: 0.1 }); s.wf.setMood('sleep');
+  // the longest wait between two blinks is 5 s
+  t.check('left alone, the face blinks (it never did: the mood blend overwrote every blink)', await until(() => g('eyeBlinkLeft') > 0.6 && g('eyeBlinkRight') > 0.6, 9000), [g('eyeBlinkLeft'), g('eyeBlinkRight')]);
+  t.check('…and the eyes open again', await until(() => g('eyeBlinkLeft') < 0.05 && g('eyeBlinkRight') < 0.05, 3000), [g('eyeBlinkLeft'), g('eyeBlinkRight')]);
+  await until(() => z('eyeBlinkLeft') > 0.97, 3000);
+  a.wf.setChannel('eyeBlinkLeft', 0, { hold: true });
+  let held = 0, other = 0, shut = 1;
+  const t0 = performance.now();
+  while (performance.now() - t0 < 5600) { await frame(); held = Math.max(held, g('eyeBlinkLeft')); other = Math.max(other, g('eyeBlinkRight')); shut = Math.min(shut, z('eyeBlinkLeft'), z('eyeBlinkRight')); }
+  t.check('an eyelid held by hand is not blinked, nor the other one meanwhile', held === 0 && other < 0.05, [held, other]);
+  t.check('asleep, the eyes stay shut through the blinks', shut > 0.95, shut);
+  a.wf.releaseChannel('eyeBlinkLeft');
+  t.check('released, the face blinks again', await until(() => g('eyeBlinkLeft') > 0.6 && g('eyeBlinkRight') > 0.6, 9000), [g('eyeBlinkLeft'), g('eyeBlinkRight')]);
+  a.wf.setRenderConfig({ moodTransitionTime: 0.1 }); a.wf.setMood('fear');
+  t.check('fear keeps its wide eyes between blinks', await until(() => g('eyeBlinkLeft') < -0.15 && g('eyeBlinkRight') < -0.15, 6000), [g('eyeBlinkLeft'), g('eyeBlinkRight')]);
+  s.wf.dispose(); a.wf.dispose();
 });
 
 group('stream', async t => {
@@ -447,6 +468,436 @@ group('timing', async t => {
   await until(closed, 4000);
   window.AudioContext = RealAC;
   wf.dispose();
+});
+
+/* audible chunks: the sound of a stream must join as cleanly as its lips do.
+   Every audible chunk is its own buffer source. Two things can spoil a join:
+   WHERE the next source starts (a few samples open or doubled is a click, and
+   50 ms chunks make twenty joins a second), and HOW a source ends — a browser
+   renders each one alone, and where the chunk's rate is not the context's the
+   last sample has no successor to be interpolated towards: the frames after
+   it are extrapolated, a click wherever the speech turns at a join. So the
+   sources overlap a little and crossfade, and both are measured here: the
+   audio-clock time each chunk's own samples start at, and what the sources
+   add up to against the same speech as one buffer. */
+group('sound', async t => {
+  await sample();
+  const N = Math.round(RATE * 0.05), EMPTY = new Int16Array(0);
+  const starts = []; const realStart = AudioBufferSourceNode.prototype.start;
+  AudioBufferSourceNode.prototype.start = function (when, offset) {
+    // a source may begin with samples carried over from the chunk before it:
+    // its own samples are the last N (the chunk length pushed below)
+    if (this.context instanceof OfflineAudioContext) return realStart.apply(this, arguments);     // the renders below
+    const b = this.buffer, own = Math.min(b.length, N), t0 = when > 0 ? when : this.context.currentTime - (offset || 0);
+    starts.push({ t0, at: t0 + (b.length - own) / b.sampleRate, dur: own / b.sampleRate, rate: this.context.sampleRate, data: b.getChannelData(0).slice(), bufRate: b.sampleRate });
+    return realStart.apply(this, arguments);
+  };
+  const m = mount(); const { wf } = m;
+  // the first audible chunk makes the AudioContext; let it start running before measuring
+  wf.pushAudio(samplePcm.subarray(0, 441), RATE, { audible: true, run: 'warm', end: true });
+  await until(() => starts.length === 1, 3000); await sleep(700);
+  starts.length = 0;
+  // 2 s of speech as forty 50 ms chunks, paced like a sender: ~150 ms kept queued.
+  // A chunk pushed while something is still queued continues it; one pushed
+  // into a dry queue (a slow machine) starts a new segment and is not a join.
+  const from = RATE, joins = [];
+  for (let sent = 0; sent < 40;) {
+    let ahead = wf.pushAudio(EMPTY, RATE);
+    while (ahead < 0.15 && sent < 40) {
+      joins.push(ahead > 0);
+      ahead = wf.pushAudio(samplePcm.subarray(from + sent * N, from + (sent + 1) * N), RATE, { audible: true, run: 'joined', end: sent === 39 });
+      sent++;
+    }
+    await sleep(25);
+  }
+  const seams = [];
+  for (let i = 1; i < starts.length; i++) if (joins[i]) seams.push(Math.abs(starts[i].at - (starts[i - 1].at + starts[i - 1].dur)) * starts[i].rate);
+  const worst = seams.length ? Math.max(...seams) : NaN;
+  WF.measurements['audible chunk joins, samples off'] = `worst ${worst.toFixed(2)}, ${seams.filter(s => s >= 1).length} of ${seams.length} a sample or more`;
+  t.check('every audible chunk was started', starts.length === 40, starts.length);
+  t.check('a chunk that continues the run starts on the sample the last one ended on', seams.length >= 20 && worst < 1, [seams.length, worst]);
+  await until(() => !wf.isSpeaking(), 4000);
+
+  // the joins as they reach the output: forty chunks handed over at once (one
+  // segment, whatever the machine), rendered as the sources they became, and
+  // the same two seconds rendered as a single buffer
+  starts.length = 0;
+  const M = 40, from2 = 3 * RATE;
+  for (let i = 0; i < M; i++) wf.pushAudio(samplePcm.subarray(from2 + i * N, from2 + (i + 1) * N), RATE, { audible: true, run: 'whole', end: i === M - 1 });
+  await until(() => starts.length === M, 3000);
+  const sr = starts[0].rate, base = Math.floor(starts[0].t0 * sr) - 8, lead = starts[0].t0 - base / sr;
+  const render = async sched => { const off = new OfflineAudioContext(1, Math.ceil((lead + M * N / RATE + 0.1) * sr), sr); sched(off); return (await off.startRendering()).getChannelData(0); };
+  const play = (off, data, rate, at) => { const b = off.createBuffer(1, data.length, rate); b.getChannelData(0).set(data); const n = off.createBufferSource(); n.buffer = b; n.connect(off.destination); n.start(at); };
+  const got = await render(off => starts.forEach(x => play(off, x.data, x.bufRate, x.t0 - base / sr)));
+  const ref = await render(off => play(off, samplePcm.subarray(from2, from2 + M * N), RATE, lead));
+  // up to 20 ms before the end: the last chunk's tail fades out, nothing follows it
+  const stop = Math.floor((lead + M * N / RATE - 0.02) * sr);
+  let off1 = 0, peak = 0, clicks = 0, lastClick = -1e9;
+  for (let k = 0; k < stop; k++) {
+    const e = Math.abs(got[k] - ref[k]);
+    if (e > off1) off1 = e;
+    if (Math.abs(ref[k]) > peak) peak = Math.abs(ref[k]);
+    if (e > 0.02) { if (k - lastClick > sr * 0.005) clicks++; lastClick = k; }
+  }
+  WF.measurements['forty chunks against one buffer: worst sample off / clicks'] = `${off1.toFixed(4)} of a peak ${peak.toFixed(2)} / ${clicks} at ${M - 1} joins`;
+  t.check('forty chunks sound as the one buffer they were cut from', starts.length === M && off1 < 0.01, [starts.length, off1, clicks]);
+  wf.cutAudio();
+  AudioBufferSourceNode.prototype.start = realStart;
+  wf.dispose();
+});
+
+/* the first audible run of an instance. Its AudioContext is new, and a new
+   context takes a moment to start — 75 ms here, most of a second on a cold
+   device. Until it has, nothing says when a chunk scheduled on it will sound:
+   chunks placed by guesswork land tens of milliseconds late, and the ones
+   after them, placed properly, play on top of them. So the run waits for the
+   clock, and then starts like any other. */
+group('sound start', async t => {
+  const starts = []; const realStart = AudioBufferSourceNode.prototype.start;
+  AudioBufferSourceNode.prototype.start = function (when, offset) {
+    // a source may begin with samples carried over from the chunk before it: its own are the last N
+    const c = this.context, ts = c.getOutputTimestamp(), b = this.buffer, own = Math.min(b.length, N);
+    const t0 = when > 0 ? when : c.currentTime - (offset || 0);
+    starts.push({ ctx: c, at: t0 + (b.length - own) / b.sampleRate, dur: own / b.sampleRate, rate: c.sampleRate,
+                  clock: ts.contextTime > 0 && ts.performanceTime > 0 });
+    return realStart.apply(this, arguments);
+  };
+  const N = Math.round(RATE * 0.05), EMPTY = new Int16Array(0), CHUNKS = 20;
+  const m = mount(); const { wf } = m;
+  const ft = []; let last = performance.now();
+  for (let i = 0; i < 20; i++) { await frame(); const n = performance.now(); ft.push(n - last); last = n; }
+  ft.sort((a, b) => a - b); const F = ft[10];
+  // a steady vowel-like tone, loud from its first sample, so its onset is exact; a whole number of chunks
+  const tone = new Float32Array(CHUNKS * N);
+  for (let i = 0; i < tone.length; i++) { const tt = i / RATE; tone[i] = 0.14 * (Math.sin(2 * Math.PI * 300 * tt) + Math.sin(2 * Math.PI * 600 * tt) + Math.sin(2 * Math.PI * 1200 * tt) + Math.sin(2 * Math.PI * 2400 * tt)); }
+  // one second of it as twenty 50 ms chunks, paced like a sender. Reports each
+  // chunk's start, which of them joined a queue, and the lips against the sound.
+  async function say(run) {
+    const first = starts.length, joins = []; let tOn = null;
+    const stopAt = performance.now() + 5000;
+    const watch = (async () => { while (tOn === null && performance.now() < stopAt) { await frame(); if (wf.getChannel('jawOpen') >= 0.05) tOn = performance.now(); } })();
+    for (let sent = 0; sent < CHUNKS;) {
+      let ahead = wf.pushAudio(EMPTY, RATE);
+      while (ahead < 0.15 && sent < CHUNKS) {
+        joins.push(ahead > 0);
+        ahead = wf.pushAudio(tone.subarray(sent * N, (sent + 1) * N), RATE, { audible: true, run, end: sent === CHUNKS - 1 });
+        sent++;
+      }
+      await sleep(25);
+    }
+    await watch;
+    await until(() => starts.length - first >= CHUNKS && !wf.isSpeaking() && wf.getChannel('jawOpen') < 0.03, 5000);
+    const mine = starts.slice(first), seams = [];
+    for (let i = 1; i < mine.length; i++) if (joins[i]) seams.push(Math.abs(mine[i].at - (mine[i - 1].at + mine[i - 1].dur)) * mine[i].rate);
+    // the page-clock time the first chunk is heard at, by the settled clock
+    let on = NaN;
+    if (mine.length && tOn !== null) { const ts = mine[0].ctx.getOutputTimestamp(); on = tOn - (ts.performanceTime + (mine[0].at - ts.contextTime) * 1000); }
+    return { n: mine.length, blind: mine.filter(s => !s.clock).length, seams: seams.length, worst: seams.length ? Math.max(...seams) : NaN, on: Math.round(on) };
+  }
+  const cold = await say('cold');     // the run that makes the AudioContext
+  const warm = await say('warm');     // the same again, the context running
+  WF.measurements['first run of an instance: chunks placed blind / worst join, samples'] = `${cold.blind} of ${cold.n} / ${cold.worst.toFixed(2)}`;
+  WF.measurements['lips vs sound onset, first run / next run, ms'] = `${cold.on} / ${warm.on}`;
+  t.check('every chunk of the first run was started', cold.n === CHUNKS, cold);
+  t.check('no chunk is scheduled before the audio clock can be read', cold.blind === 0, cold);
+  t.check('the first run joins as cleanly as the next', cold.seams >= 10 && cold.worst < 1 && warm.worst < 1, [cold, warm]);
+  t.check('the first run\'s lips lead its sound as the next run\'s do', Math.abs(cold.on - warm.on) <= 2 * F + 10, [cold.on, warm.on, F]);
+  wf.dispose();
+
+  // a person cuts in while the first run is still waiting for the clock
+  { const c = mount(), before = starts.length, spoke = [];
+    c.wf.on('speechstart', e => spoke.push(e.run));
+    c.wf.pushAudio(tone.subarray(0, 4 * N), RATE, { audible: true, run: 'gone' });
+    c.wf.cutAudio();
+    const late = c.wf.pushAudio(tone.subarray(0, N), RATE, { audible: true, run: 'gone' });
+    await sleep(600);
+    t.check('a run cut while it waits for the clock never speaks or sounds, and its late chunks are dropped',
+      late === 0 && starts.length === before && !spoke.length && c.wf.getChannel('jawOpen') < 0.03, [late, starts.length - before, spoke]);
+    c.wf.dispose();
+    const d = mount(), heard = [];
+    d.wf.on('speechstart', e => heard.push(e.run));
+    d.wf.pushAudio(tone.subarray(0, 4 * N), RATE, { audible: true, run: 'a', end: true });
+    d.wf.pushAudio(tone.subarray(0, 4 * N), RATE, { audible: true, run: 'b', end: true });
+    d.wf.cutAudio('a');
+    await until(() => heard.length > 0, 3000); await until(() => !d.wf.isSpeaking(), 3000);
+    t.check('cutAudio(run) on a waiting run leaves the other one to speak', heard.join(',') === 'b', heard);
+    d.wf.dispose();
+  }
+
+  // a context the browser will not start (no user gesture yet): there will be
+  // no sound, so the lips are not kept waiting for it, and nothing is
+  // scheduled on a clock that is not running
+  { const RealAC = window.AudioContext; let made = 0;
+    window.AudioContext = function (...a) { made++; const c = new RealAC(...a); c.suspend(); c.resume = () => Promise.resolve(); return c; };
+    window.AudioContext.prototype = RealAC.prototype;
+    const b = mount(), before = starts.length, t0 = performance.now();
+    b.wf.pushAudio(tone.subarray(0, 8 * N), RATE, { audible: true, run: 'blocked', end: true });
+    const spoke = await until(() => b.wf.isSpeaking(), 4000), waited = Math.round(performance.now() - t0);
+    WF.measurements['audio refused by the browser: lips start after, ms'] = waited;
+    t.check('where the browser refuses audio the lips speak anyway, after a short wait', spoke && waited < 1000, waited);
+    await until(() => !b.wf.isSpeaking(), 3000);
+    const t1 = performance.now();
+    b.wf.pushAudio(tone.subarray(0, 8 * N), RATE, { audible: true, run: 'blocked-2', end: true });
+    const again = await until(() => b.wf.isSpeaking(), 4000), waited2 = Math.round(performance.now() - t1);
+    t.check('…the next run does not wait again', again && waited2 < 150 + 2 * F, waited2);
+    await until(() => !b.wf.isSpeaking(), 3000);
+    t.check('…and nothing is scheduled on a clock that is not running', starts.length === before, starts.length - before);
+    b.wf.dispose();
+    window.AudioContext = function (...a) { made++; return new RealAC(...a); };
+    window.AudioContext.prototype = RealAC.prototype;
+    made = 0;
+    const g = mount();
+    g.wf.pushAudio(tone.subarray(0, N), RATE, { audible: true });
+    g.wf.dispose();
+    await sleep(300);
+    t.check('disposing while a run waits ends the wait: no second AudioContext is made', made === 1, made);
+    window.AudioContext = RealAC;
+  }
+  AudioBufferSourceNode.prototype.start = realStart;
+});
+
+/* two ways of reading lips from sound, side by side. 'blend' (the default)
+   takes the jaw from the loudest band and blends mouth shapes by each band's
+   share of the spectrum; 'classic' takes the jaw from the loudness of the
+   waveform and commits to one shape at a time. Each keeps its own gate,
+   smoothing and five frequency bands, all adjustable, and a preset carries
+   the lot. */
+group('lip methods', async t => {
+  await sample();
+  const DEF = {
+    method: 'blend',
+    blend:   { gate: 0.08,  smoothing: 0.4,  bands: { low: [200, 700], mid: [700, 2000], high: [2000, 4000], sib: [4000, 8000], air: [1500, 5000] } },
+    classic: { gate: 0.012, smoothing: 0.55, bands: { low: [80, 700],  mid: [700, 1800], high: [1800, 3500], sib: [4000, 9000], air: [9000, 15000] } },
+  };
+  const deep = (a, b) => (a && b && typeof a === 'object' && typeof b === 'object')
+    ? Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => deep(a[k], b[k])) : a === b;
+  // every AnalyserNode made from here on, to read the smoothing the library gives it
+  const analysers = [], realAn = BaseAudioContext.prototype.createAnalyser;
+  BaseAudioContext.prototype.createAnalyser = function () { const a = realAn.apply(this, arguments); analysers.push(a); return a; };
+  const m = mount(); const { wf } = m;
+  wf.loadPreset(await preset('asset-8pgwi9'));
+  wf.setRenderConfig({ glow: false });
+  const g = n => wf.getChannel(n);
+  const closed = () => g('jawOpen') < 0.03 && g('viseme_sil') > 0.95;
+  const MS = 3000;
+
+  // the settings themselves
+  t.check('getLipSync() reports both methods and their defaults; blend is the one in use', deep(wf.getLipSync(), DEF), wf.getLipSync());
+  { const got = wf.getLipSync(); got.method = 'classic'; got.blend.gate = 0.5; got.blend.bands.low[0] = 9999;
+    t.check('…as a copy: changing it changes nothing', deep(wf.getLipSync(), DEF), wf.getLipSync()); }
+  wf.setLipSync({ gate: 0.2, smoothing: 0.6, bands: { mid: [600, 1900] } });
+  { const s = wf.getLipSync();
+    t.check('gate, smoothing and bands set the method in use; a band not named keeps its edges',
+      s.method === 'blend' && s.blend.gate === 0.2 && s.blend.smoothing === 0.6 && deep(s.blend.bands, Object.assign({}, DEF.blend.bands, { mid: [600, 1900] })) && deep(s.classic, DEF.classic), s); }
+  wf.setLipSync({ method: 'classic', gate: 0.02 });
+  { const s = wf.getLipSync();
+    t.check('{ method } switches, and values in the same call go to the method it names', s.method === 'classic' && s.classic.gate === 0.02 && s.blend.gate === 0.2, s); }
+  wf.setLipSync({ blend: { gate: 0.1 }, classic: { bands: { air: [8000, 12000] } } });
+  { const s = wf.getLipSync();
+    t.check('the full shape sets each method without switching', s.method === 'classic' && s.blend.gate === 0.1 && deep(s.classic.bands.air, [8000, 12000]) && s.classic.gate === 0.02, s); }
+  { const before = wf.getLipSync();
+    wf.setLipSync({ method: 'nope' }); wf.setLipSync({ gate: 'loud', smoothing: NaN, bands: { low: [900, 100], bogus: [1, 2], mid: 'wide', high: [2000] } }); wf.setLipSync(null); wf.setLipSync(7);
+    t.check('an unknown method and malformed values are ignored', deep(wf.getLipSync(), before), wf.getLipSync());
+    wf.setLipSync({ gate: 5, smoothing: 2, bands: { sib: [1, 99999] } });
+    const s = wf.getLipSync().classic;
+    t.check('values are held to their ranges: gate 0…1, smoothing 0…0.95, band edges 20…20000 Hz', s.gate === 1 && s.smoothing === 0.95 && deep(s.bands.sib, [20, 20000]), s); }
+  wf.setLipSync(DEF);
+  t.check('the full shape with a method restores everything', deep(wf.getLipSync(), DEF), wf.getLipSync());
+
+  // the speech sample through play(), by each method
+  await wf.loadAudio(new Blob([sampleBytes]));
+  wf.setLoop(false); wf.setMuted(true);
+  async function played(ms) { wf.play(1); await until(() => g('jawOpen') > 0.05, 3000); const r = await lips(wf, ms); wf.stop(); await until(closed, 3000); return r; }
+  async function staysShut(ms) { wf.play(1); let jaw = 0; const t0 = performance.now(); while (performance.now() - t0 < ms) { await frame(); jaw = Math.max(jaw, g('jawOpen')); } wf.stop(); await until(closed, 3000); return jaw; }
+  const blend = await played(MS);
+  wf.setLipSync({ method: 'classic' });
+  const classic = await played(MS);
+  WF.measurements['lips, blend:   loadAudio + play'] = blend;
+  WF.measurements['lips, classic: loadAudio + play'] = classic;
+  t.check('classic shows fewer mouth shapes at once than blend, and still moves the jaw',
+    classic.active <= blend.active - 1 && classic.active >= 1 && classic.jaw > 0.15 && classic.changed >= 85, [blend, classic]);
+  t.check('the analyser is given the smoothing of the method in use', analysers.length >= 1 && analysers[analysers.length - 1].smoothingTimeConstant === 0.55, analysers.map(a => a.smoothingTimeConstant));
+
+  // gate: above the signal the mouth stays shut; at its default it opens
+  wf.setLipSync({ method: 'classic', gate: 0.9 });
+  const shutClassic = await staysShut(1200);
+  wf.setLipSync({ method: 'blend', gate: 0.99 });
+  const shutBlend = await staysShut(1200);
+  t.check('a gate above the signal keeps the mouth shut, by either method', shutClassic < 0.03 && shutBlend < 0.03, [shutClassic, shutBlend]);
+  wf.setLipSync(DEF);
+
+  // bands: a steady 3 kHz tone is no sibilant until the sibilant band is moved over it (streamed, silent)
+  const tone = new Float32Array(RATE); for (let i = 0; i < tone.length; i++) tone[i] = Math.sin(i * 2 * Math.PI * 3000 / RATE) * 0.4;
+  async function sibilance(then) { wf.pushAudio(tone, RATE); if (then) then(); await until(() => g('jawOpen') > 0.05, 3000); let ss = 0; const t0 = performance.now(); while (performance.now() - t0 < 500) { await frame(); ss = Math.max(ss, g('viseme_SS')); } await until(closed, 5000); return ss; }
+  const ss = {};
+  for (const method of ['blend', 'classic']) {
+    wf.setLipSync({ method });
+    ss[method] = [await sibilance()];
+    wf.setLipSync({ bands: { sib: [2900, 3100] } });
+    ss[method].push(await sibilance());
+  }
+  t.check('moving the sibilant band over a tone makes it a sibilant, by either method',
+    ss.blend[0] < 0.05 && ss.blend[1] > 0.3 && ss.classic[0] < 0.05 && ss.classic[1] > 0.3, ss);
+  wf.setLipSync(DEF);
+  // sound is analysed as it is pushed: a change made after that does not reach what is queued
+  const queued = await sibilance(() => wf.setLipSync({ bands: { sib: [2900, 3100] } }));
+  t.check('sound already queued keeps the settings it was pushed under', queued < 0.05, queued);
+  wf.setLipSync(DEF);
+
+  // smoothing: 0.1 s of tone, then silence in the same chunk. A long smoothing lets the spectrum, and the mouth, linger.
+  const blip = new Float32Array(RATE); for (let i = 0; i < RATE / 10; i++) blip[i] = Math.sin(i * 2 * Math.PI * 440 / RATE) * 0.4;
+  async function openFor() { wf.pushAudio(blip, RATE, { release: 0 }); await until(() => wf.getChannelTarget('jawOpen') > 0.02, 3000); const t0 = performance.now(); await until(() => wf.getChannelTarget('jawOpen') < 0.02, 3000); const ms = performance.now() - t0; await until(closed, 5000); return Math.round(ms); }
+  wf.setLipSync({ method: 'blend', smoothing: 0 }); const brief = await openFor();
+  wf.setLipSync({ smoothing: 0.9 }); const lingering = await openFor();
+  WF.measurements['mouth open on a 100 ms tone, smoothing 0 / 0.9, ms'] = `${brief} / ${lingering}`;
+  t.check('a longer smoothing keeps the mouth open longer on the same sound', lingering > brief + 250, [brief, lingering]);
+  wf.setLipSync(DEF);
+
+  // classic through the other two inputs: they agree with play(), as the 'stream' group shows for blend
+  wf.setLipSync({ method: 'classic' });
+  let stop = feeder(wf, 1);
+  await until(() => g('jawOpen') > 0.05, 3000);
+  const pushed = await lips(wf, MS);
+  stop(); await until(closed, 3000);
+  WF.measurements['lips, classic: pushAudio 50 ms chunks'] = pushed;
+  t.check('classic: pushAudio moves the lips like play()', Math.abs(pushed.active - classic.active) < 0.8 && Math.abs(pushed.jaw - classic.jaw) < 0.12 && pushed.changed >= 85, [classic, pushed]);
+  const ctx = new AudioContext();
+  const buf = await ctx.decodeAudioData(sampleBytes.slice(0));
+  const src = ctx.createBufferSource(); src.buffer = buf;
+  const dest = ctx.createMediaStreamDestination(); src.connect(dest);
+  wf.attachAudio(dest.stream); src.start(0, 1);
+  await until(() => g('jawOpen') > 0.05, 3000);
+  const stream = await lips(wf, MS);
+  src.stop(); wf.detachAudio(); await until(closed, 3000); await ctx.close();
+  WF.measurements['lips, classic: attachAudio(MediaStream)'] = stream;
+  t.check('classic: attachAudio moves the lips like play()', Math.abs(stream.active - classic.active) < 0.8 && Math.abs(stream.jaw - classic.jaw) < 0.12, [classic, stream]);
+
+  // a preset carries the settings
+  wf.setLipSync({ method: 'classic', gate: 0.02, smoothing: 0.6, bands: { air: [8000, 12000] } });
+  wf.setLipSync({ blend: { gate: 0.1 } });
+  const set = wf.getLipSync(), saved = JSON.parse(JSON.stringify(wf.getPreset()));
+  t.check('getPreset() carries the lip-sync settings', deep(saved.lipSync, set) && set.method === 'classic', saved.lipSync);
+  const b = mount();
+  b.wf.loadPreset(saved);
+  t.check('loadPreset() applies them on a fresh face', deep(b.wf.getLipSync(), set), b.wf.getLipSync());
+  b.wf.loadPreset({ renderConfig: { glow: false } });
+  t.check('a preset without them leaves the settings alone', deep(b.wf.getLipSync(), set), b.wf.getLipSync());
+  b.wf.dispose();
+  BaseAudioContext.prototype.createAnalyser = realAn;
+  wf.dispose();
+});
+
+group('lip shape', async t => {
+  const m = mount(); const { wf, scene } = m;
+  const REST = { mouthWidth: 1, lipUpperAmp: 1, lipLowerAmp: 1, lipPeak: 0.45, lipBow: 1, lipRound: 0 };
+  const N = 73;   // points along a drawn lip: corner, …, the middle at 36, …, corner; its second control point is at 18
+  /* the centre line of a drawn lip, one point per ring of its tube */
+  const line = name => { const q = scene.getMeshByName(name).getVerticesData('position'), per = q.length / 3 / N, o = [];
+    for (let i = 0; i < N; i++) { let x = 0, y = 0, z = 0; for (let j = 0; j < per - 1; j++) { const k = (i * per + j) * 3; x += q[k]; y += q[k + 1]; z += q[k + 2]; } o.push([x / (per - 1), y / (per - 1), z / (per - 1)]); }
+    return o; };
+  const face = () => Array.from(scene.getMeshByName('face').getVerticesData('position'));
+  /* hold every channel that shapes the mouth, and the eyelids so that a blink cannot move the mesh under a reading */
+  const pose = async o => { for (const n of wf.getChannelNames()) if (n.startsWith('viseme_') || n === 'jawOpen' || n === 'mouthSmile' || n === 'mouthPucker' || n.startsWith('eyeBlink')) wf.setChannel(n, o[n] || 0, { hold: true }); await frame(); await frame(); await frame(); };
+  const set = async rc => { wf.setRenderConfig(rc); await frame(); await frame(); await frame(); };
+  const CLOSED = { viseme_sil: 1 }, OPEN = { viseme_aa: 1, viseme_O: 0.4, jawOpen: 0.8, mouthSmile: 0.3 };
+  const far = (a, b) => { let d = 0; for (let i = 0; i < a.length; i++) for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(a[i][k] - b[i][k])); return d; };
+  const moved = (a, b) => { let d = 0; for (let i = 0; i < a.length; i++) d = Math.max(d, Math.abs(a[i] - b[i])); return d; };
+  const rel = (l, i) => { const cx = (l[0][0] + l[N - 1][0]) / 2, hw = (l[N - 1][0] - l[0][0]) / 2; return Math.abs(l[i][0] - cx) / hw; };
+  const keys = c => Object.keys(REST).map(k => c[k]);
+
+  /* (a) at rest, the mouth of v1.3.0. These numbers were read from the library before the keys existed:
+     points 0, 9, 18, 27, 36, 45, 63, 72 of each lip line, the eight mesh vertices that move most between
+     the two poses, and the sum of every mesh vertex, on the default 17 × 21 mesh. */
+  const IDX = [0, 9, 18, 27, 36, 45, 63, 72], PICK = [245, 246, 262, 263, 264, 279, 280, 281];
+  const V130 = {
+    closed: { upper: [[-0.27,-0.38,0.3251415],[-0.2033437,-0.3757647,0.3307665],[-0.1215,-0.37376,0.3371415],[-0.0590625,-0.3834078,0.3412665],[0,-0.391605,0.3431415],[0.0590625,-0.3834078,0.3412665],[0.2033437,-0.3757647,0.3307665],[0.27,-0.38,0.3251415]], lower: [[-0.27,-0.38,0.3251415],[-0.2109375,-0.3787844,0.3316415],[-0.135,-0.37924,0.3391415],[-0.0675,-0.3867131,0.3445165],[0,-0.39261,0.3471415],[0.0675,-0.3867131,0.3445165],[0.2109375,-0.3787844,0.3316415],[0.27,-0.38,0.3251415]], mesh: [[-0.0924986,-0.399516,0.2910132],[0,-0.3992763,0.3192682],[-0.0879986,-0.5545681,0.2620121],[0,-0.5541597,0.2793884],[0.0879986,-0.5545681,0.2620121],[-0.0821645,-0.7092712,0.2167277],[0,-0.7091671,0.2263293],[0.0821645,-0.7092712,0.2167277]], sum: [0,-25.24623,53.35527] },
+    open: { upper: [[-0.2785959,-0.365,0.3176415],[-0.2098176,-0.2826782,0.326079],[-0.1253682,-0.2027314,0.3371415],[-0.0609429,-0.2032771,0.3501728],[0,-0.2217314,0.3581415],[0.0609429,-0.2032771,0.3501728],[0.2098176,-0.2826782,0.326079],[0.2785959,-0.365,0.3176415]], lower: [[-0.2785959,-0.365,0.3176415],[-0.2176531,-0.5468632,0.3268603],[-0.139298,-0.7308514,0.3391415],[-0.069649,-0.7632796,0.3542665],[0,-0.7478514,0.3636415],[0.069649,-0.7632796,0.3542665],[0.2176531,-0.5468632,0.3268603],[0.2785959,-0.365,0.3176415]], mesh: [[-0.0996251,-0.7151038,0.2829362],[0,-0.7384071,0.3121208],[-0.0917029,-0.8997176,0.2621924],[0,-0.9076826,0.285011],[0.0917029,-0.8997176,0.2621924],[-0.0856164,-1.0440931,0.2116525],[0,-1.0559171,0.2294128],[0.0856164,-1.0440931,0.2116525]], sum: [0,-41.26069,52.09022] },
+  };
+  t.check('the six lip-shape keys are there, at rest', JSON.stringify(keys(wf.getRenderConfig())) === JSON.stringify(Object.values(REST)), keys(wf.getRenderConfig()));
+  for (const [name, p] of [['a closed', CLOSED], ['an open', OPEN]]) {
+    await pose(p);
+    const u = line('mouth_u'), l = line('mouth_l'), f = face(), was = V130[name.split(' ')[1]];
+    const sum = [0, 0, 0]; for (let i = 0; i < f.length; i += 3) for (let k = 0; k < 3; k++) sum[k] += f[i + k];
+    const d = Math.max(far(IDX.map(i => u[i]), was.upper), far(IDX.map(i => l[i]), was.lower), far(PICK.map(i => [f[i * 3], f[i * 3 + 1], f[i * 3 + 2]]), was.mesh));
+    const ds = Math.max(...sum.map((v, k) => Math.abs(v - was.sum[k])));
+    t.check(`at rest ${name} mouth is the one v1.3.0 drew: both lip lines and the mesh`, d < 2e-6 && ds < 2e-4, { point: d, sum: ds });
+  }
+
+  /* (b) what each key does */
+  await pose(CLOSED);
+  const u0 = line('mouth_u'), f0 = face(), tubeU = scene.getMeshByName('mouth_u'), faceMesh = scene.getMeshByName('face');
+  await set({ mouthWidth: 1.5 });
+  const u1 = line('mouth_u'), f1 = face();
+  const wide = l => l[N - 1][0] - l[0][0];
+  t.check('mouthWidth widens the drawn mouth by its factor', near(wide(u1) / wide(u0), 1.5, 1e-4), wide(u1) / wide(u0));
+  t.check('…and the mesh at rest with it, through the mouth anchor', moved(f0, f1) > 0.03, moved(f0, f1));
+  t.check('…with no rebuild: the same lip line and mesh objects', scene.getMeshByName('mouth_u') === tubeU && scene.getMeshByName('face') === faceMesh);
+  await set({ mouthAnchor: false, mouthWidth: 1 }); const fa = face();
+  await set({ mouthWidth: 1.5 }); const fb = face();
+  t.check('…and not at all with the anchor off', moved(fa, fb) < 1e-6, moved(fa, fb));
+  await set({ mouthAnchor: true, mouthWidth: 1.5, meshCols: 13 }); const r1 = face();           // a mesh built while the mouth is wide
+  await set({ mouthWidth: 1, meshCols: 15 }); await set({ meshCols: 13 }); const r0 = face();   // the same mesh built at rest
+  t.check('a mesh built while the mouth is wide is widened too: the anchor measures from the lips at rest', r1.length === r0.length && moved(r0, r1) > 0.03, moved(r0, r1));
+  await set({ meshCols: 17 });
+
+  await pose(OPEN);
+  const ou = line('mouth_u'), ol = line('mouth_l'), of = face();
+  await set({ lipUpperAmp: 0 });
+  const au = line('mouth_u'), al = line('mouth_l');
+  t.check('lipUpperAmp moves the upper lip only: at 0 it no longer lifts', au[36][1] < ou[36][1] - 0.05 && far(al, ol) < 1e-6, { upper: au[36][1] - ou[36][1], lower: far(al, ol) });
+  await set({ lipUpperAmp: 1, lipLowerAmp: 2 }); const bu = line('mouth_u'), y2 = line('mouth_l')[36][1];
+  await set({ lipLowerAmp: 3 }); const y3 = line('mouth_l')[36][1], y1 = ol[36][1];
+  t.check('lipLowerAmp moves the lower lip only, in proportion', far(bu, ou) < 1e-6 && y2 < y1 - 0.1 && near(y3 - y2, y2 - y1, 1e-5), { upper: far(bu, ou), drops: [y2 - y1, y3 - y2] });
+  await set({ lipLowerAmp: 1 });
+
+  const peak0 = [rel(ou, 18), rel(ol, 18)];
+  await set({ lipPeak: 0.7 }); const pu = line('mouth_u'), pl = line('mouth_l');
+  t.check('lipPeak moves where each lip reaches its full height', near(peak0[0], 0.45, 1e-4) && near(peak0[1], 0.5, 1e-4) && near(rel(pu, 18), 0.7, 1e-4) && near(rel(pl, 18), 0.75, 1e-4) && near(pu[18][1], ou[18][1], 1e-6), { rest: peak0, at07: [rel(pu, 18), rel(pl, 18)] });
+  await set({ lipPeak: 0.45 });
+
+  await pose(CLOSED);
+  const dip = async b => { await set({ lipBow: b }); const u = line('mouth_u'), l = line('mouth_l'); return [u[18][1] - u[36][1], l[18][1] - l[36][1]]; };
+  const d0 = await dip(0), d1 = await dip(1), d3 = await dip(3), dm = await dip(-1);
+  t.check('lipBow is the depth of the dip in the middle of each lip, in proportion', d1[0] > 0.015 && d1[1] > 0.012 && near(d3[0], 3 * d1[0], 1e-5) && near(d3[1], 3 * d1[1], 1e-5), { d1, d3 });
+  t.check('…at 0 the dip is gone: each lip is level between its two high points', near(d0[0], 0, 1e-6) && near(d0[1], 0, 1e-6), d0);
+  t.check('…and below 0 the middle rises above them by as much', near(dm[0], -d1[0], 1e-5) && near(dm[1], -d1[1], 1e-5), { dm, d1 });
+  await set({ lipBow: 1 });
+
+  await pose(OPEN);
+  /* how far a lip line is from the arc of an ellipse through its corners and its middle, and how steeply it leaves the corner */
+  const arc = l => { const cx = (l[0][0] + l[N - 1][0]) / 2, hw = (l[N - 1][0] - l[0][0]) / 2, yC = (l[0][1] + l[N - 1][1]) / 2, h = l[36][1] - yC; let d = 0; for (const q of l) d = Math.max(d, Math.abs(((q[0] - cx) / hw) ** 2 + ((q[1] - yC) / h) ** 2 - 1)); return d; };
+  const steep = l => Math.abs((l[1][1] - l[0][1]) / (l[1][0] - l[0][0]));
+  const lineU = scene.getMeshByName('mouth_u');   // a new one since the mesh was rebuilt above
+  const flatU = line('mouth_u'), flatL = line('mouth_l'), flatF = face(), verts = lineU.getTotalVertices();
+  await set({ lipRound: 1 });
+  const rndU = line('mouth_u'), rndL = line('mouth_l'), rndF = face();
+  t.check('lipRound at 1 draws each lip as the arc of an ellipse', arc(rndU) < 1e-3 && arc(rndL) < 1e-3 && arc(flatU) > 0.1 && arc(flatL) > 0.1, { round: [arc(rndU), arc(rndL)], flat: [arc(flatU), arc(flatL)] });
+  t.check('…the corner is no longer pointed, and the middle and the corners stay where they were', steep(rndU) > 3 * steep(flatU) && far([rndU[0], rndU[36], rndU[N - 1]], [flatU[0], flatU[36], flatU[N - 1]]) < 1e-6, { steep: [steep(flatU), steep(rndU)] });
+  t.check('…with the same number of points, on the same line', scene.getMeshByName('mouth_u') === lineU && lineU.getTotalVertices() === verts && verts === N * 7, [verts, lineU.getTotalVertices()]);
+  t.check('…and the mesh around the mouth is rounded with it', moved(flatF, rndF) > 1e-3, moved(flatF, rndF));
+  await set({ lipRound: 0.5 }); const half = line('mouth_u');
+  t.check('lipRound in between is in between', arc(half) > arc(rndU) + 0.01 && arc(half) < arc(flatU) - 0.01, arc(half));
+  await set({ lipPeak: 0.85, lipRound: 0.4 }); const gu = line('mouth_u'), gl = line('mouth_l');
+  t.check('rounded part of the way with the lips full to the corners, the two lips still meet at both corners', far([gu[0], gu[N - 1]], [gl[0], gl[N - 1]]) < 1e-6 && far([gu[0], gu[N - 1]], [flatU[0], flatU[N - 1]]) < 1e-6, { left: far([gu[0]], [gl[0]]), right: far([gu[N - 1]], [gl[N - 1]]) });
+  t.check('…and each line is one smooth stroke, with no step along it', Math.max(...gu.slice(1).map((q, i) => Math.hypot(q[0] - gu[i][0], q[1] - gu[i][1]))) < 0.05 && Math.max(...gl.slice(1).map((q, i) => Math.hypot(q[0] - gl[i][0], q[1] - gl[i][1]))) < 0.08, { upperStep: Math.max(...gu.slice(1).map((q, i) => Math.hypot(q[0] - gu[i][0], q[1] - gu[i][1]))), lowerStep: Math.max(...gl.slice(1).map((q, i) => Math.hypot(q[0] - gl[i][0], q[1] - gl[i][1]))) });
+  await set({ lipPeak: 0.45, lipRound: 0 });
+  t.check('back at rest the mouth is the one it was', far(line('mouth_u'), ou) < 1e-6 && far(line('mouth_l'), ol) < 1e-6 && moved(face(), of) < 1e-6, [far(line('mouth_u'), ou), moved(face(), of)]);
+
+  /* (c) the keys travel */
+  wf.setRenderConfig({ lipPeak: 5, mouthWidth: -3, lipRound: 2, lipBow: -9, lipUpperAmp: 99, lipLowerAmp: -1 });
+  t.check('a value outside a key\'s range is clamped to it', JSON.stringify(keys(wf.getRenderConfig())) === '[0.5,3,0,0.85,-2,1]', keys(wf.getRenderConfig()));
+  wf.setRenderConfig({ lipPeak: 'wide', mouthWidth: NaN, lipBow: null });
+  await frame(); await frame();
+  t.check('a value that is not a number is ignored, and the face stays whole', JSON.stringify(keys(wf.getRenderConfig())) === '[0.5,3,0,0.85,-2,1]' && face().every(isFinite) && line('mouth_u').every(q => q.every(isFinite)), keys(wf.getRenderConfig()));
+  await set({ mouthWidth: 1.3, lipUpperAmp: 0.4, lipLowerAmp: 1.5, lipPeak: 0.6, lipBow: 2, lipRound: 0.7 });
+  const design = JSON.parse(JSON.stringify(wf.getPreset()));
+  t.check('getPreset carries them in renderConfig', JSON.stringify(keys(design.renderConfig)) === '[1.3,0.4,1.5,0.6,2,0.7]', keys(design.renderConfig));
+  const m2 = mount(120);
+  m2.wf.loadPreset(await preset('asset-th5rha'));
+  t.check('a preset that does not name them leaves them at rest', JSON.stringify(keys(m2.wf.getRenderConfig())) === JSON.stringify(Object.values(REST)), keys(m2.wf.getRenderConfig()));
+  m2.wf.loadPreset(design);
+  t.check('…and one that does brings them back', JSON.stringify(keys(m2.wf.getRenderConfig())) === '[1.3,0.4,1.5,0.6,2,0.7]', keys(m2.wf.getRenderConfig()));
+  m2.wf.dispose(); wf.dispose();
 });
 
 group('instances', async t => {

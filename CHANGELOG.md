@@ -6,6 +6,167 @@ Versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-05
+
+Two lip-sync methods, the shape of the lips, and a rebuilt editor. Additive:
+every 1.3 call keeps its signature and meaning, and at their defaults the new
+settings draw the face 1.3.0 drew.
+
+### Added
+- **Two lip-sync methods, switchable and tunable:** `setLipSync(partial)` and
+  `getLipSync()`. `blend`, the analysis the library has used so far, stays the
+  default and its output is unchanged. `classic` is the analysis the editor
+  example carried as its own, now in the library: the jaw follows the
+  loudness of the waveform, and one mouth shape is chosen per frame by the
+  band that leads. On the bundled sample the mouth holds 2.3 shapes at once
+  under `classic`, 3.9 under `blend`. Each method has its own `gate`,
+  `smoothing` and five frequency `bands` (`low`, `mid`, `high`, `sib`, `air`,
+  in Hz). The settings hold for `play()`, `attachAudio()` and `pushAudio()`;
+  sound already queued by `pushAudio` keeps the settings it was pushed under.
+- Presets carry the lip-sync settings: `getPreset()` returns them as
+  `lipSync`, and `loadPreset()` applies them when present. A preset without
+  the key leaves the settings as they are.
+- **Six `renderConfig` keys for the shape of the lips**, apart from what the
+  sound does to them. At their defaults the mouth is the one v1.3.0 draws.
+
+  | Key | Range | Default | |
+  |---|---|---|---|
+  | `mouthWidth` | `0.5..1.8` | `1` | width of the mouth, corner to corner |
+  | `lipUpperAmp` | `0..3` | `1` | how far the upper lip lifts as the mouth opens |
+  | `lipLowerAmp` | `0..3` | `1` | how far the lower lip drops |
+  | `lipPeak` | `0.15..0.85` | `0.45` | where a lip reaches its full height, from the middle (`0`) to the corner (`1`) |
+  | `lipBow` | `-2..4` | `1` | how far the middle of each lip sits below its two high points; `0` is level, below `0` the middle rises above them |
+  | `lipRound` | `0..1` | `0` | `0` draws each lip through five points, corners pointed; `1` draws it as the arc of an ellipse |
+
+  They shape the drawn lip lines and, with `mouthAnchor` on, the mesh around
+  the mouth, at rest as well as in speech. They are set with
+  `setRenderConfig()` without a rebuild and travel in presets; a preset
+  without them leaves them as they are. A value outside its range is clamped
+  to it, and one that is not a number is ignored.
+
+### Fixed
+- **The face never blinked.** The idle blink wrote the eyelid targets, and
+  the mood blend, which runs later in the same frame, wrote them again with
+  the mood's own value, so the eyelids only ever showed the mood. A blink
+  is now a pulse of 0.2 s laid over the mood's eyelids, every
+  1.5 to 5 s: `sleep` stays shut, `fear` keeps its wide eyes between blinks,
+  and a blink is not stepped over at a few frames a second. As before, no
+  blink starts while an eyelid is held with `setChannel`.
+- **Audible streams crackled.** With `{ audible: true }` every chunk is its
+  own buffer source, and three things spoiled the joins between them:
+  - *Placement.* Each chunk was placed by a fresh reading of the audio clock,
+    which is good to about a tenth of a millisecond: most joins were a few
+    samples open or doubled. A chunk that continues its run now starts on the
+    sample the last one ended on.
+  - *Rendering.* A browser renders each source alone. Where the chunk's rate
+    is not the context's, the last sample of a chunk has no successor to be
+    interpolated towards and the frames after it are extrapolated — a click
+    wherever the speech turns at a join. Chunks of a run now overlap by 5 ms
+    and crossfade.
+  - *Start-up.* A new `AudioContext` cannot say when a chunk will sound until
+    its output device has started (75 ms; most of a second on a cold device).
+    Chunks placed in that time sounded late, and the ones after them played
+    on top of them. The first run of an instance now waits for the clock and
+    starts whole, its lips with it. Where the browser refuses audio (no user
+    gesture yet) the lips go on alone after 0.3 s and nothing is scheduled.
+
+  Recorded at the output and compared with the same speech as one buffer
+  (12 s, 50 ms chunks of 22.05 kHz in a 48 kHz context): 203 of 238 joins
+  were not sample-exact and the first chunks overlapped by up to 57 ms; now
+  0 of 235, no overlap, and the worst sample is off by 0.004 of full scale.
+- `examples/behaviours.html`: giving another face the floor mid-utterance
+  had both faces sounding at once; the speech now changes hands as the first
+  face runs out. A second click while the sample was loading left a second
+  sender running.
+- `examples/playground.html`: the first click on play paused instead of
+  playing when the page had started "playing" before any user gesture.
+
+### Changed
+- **`examples/editor.html`, rebuilt** (its own tag moves from v011 to v013):
+  - *Both lip-sync methods.* The editor has `classic` (its own analysis so
+    far, and still what it opens on) and `blend` (the library's), a switch
+    between them, and for each its gate, smoothing and five bands. A band is
+    a bar on a logarithmic axis whose edges are dragged or typed in hertz;
+    an LED beside it shows what the band holds as the sound plays.
+  - *Band mutes.* A click on a band's name mutes it; Shift-click mutes the
+    others, to hear it alone. A muted band is cut out of the sound itself
+    (a sixteenth-order low-pass below it and high-pass above it, added), and
+    the lips listen after the cut, so the ear and the mouth lose the same
+    thing. Recorded at the output on the bundled sample, for the four bands
+    the sample fills: the middle of a muted band is 33 to 87 dB down, the
+    band as a whole 11 to 19 dB (a cut is 3 dB down at the band's edge),
+    and the middles of the other bands are within 0.1 dB. Mutes are for
+    listening and are not saved in a persona.
+  - *Channels.* The thirty horizontal bars are now a strip of micro knobs,
+    an LED over each, in four groups by what moves the channel: the sound
+    (nine), a recorded track (eight), the mood (six) and the idle motion
+    (seven). The knob is the channel's gain, as before; the LED is its live
+    value, and a click on it switches the channel off; Shift-drag sets a
+    value by hand.
+  - *The lip line.* Six sliders for the six new `renderConfig` keys, so the
+    mouth can be shaped on its own, with the mesh hidden or not. A double
+    click on any slider puts it back.
+  - *Panels on the edges.* Eleven compact panels dock left and right of the
+    face; the channel strip and the player sit below it. Every panel has a
+    small icon on its own edge that puts it away and brings it back, and a
+    switch per side does the whole side. The panels left open pack toward
+    their own edge, the player takes the width that is freed, and the face
+    moves to the middle of the room that is left. What is open is
+    remembered. With everything open nothing scrolls at 1512 × 807 and up
+    (the one scrolling column of v011 held 2,536 px of controls in 835 px);
+    smaller windows get one scrolling column a side.
+  - *Player.* The sound is drawn as a waveform that works as a player's
+    timeline. A click moves the place, and a playing sound goes on from
+    there at once. Pressed and moved, the sound waits and the face shows
+    each place the pointer passes; let go, it plays on from there. Paused,
+    the face holds the shape the sound has at that place and follows the
+    lip-sync settings as they are changed, so one sound can be worked on
+    standing still. The place is read from the samples the way the live
+    analyser reads them: against the live sound at the same moments the jaw
+    correlates at 0.997 (`classic`) and 0.985 (`blend`). Under the
+    waveform: load, back to the start, play or pause, loop and sound, then
+    the four views, a Controls switch (L) and Full screen (F). Space plays,
+    M mutes, ← and → move 5 s (1 s with Shift), Home goes back to the
+    start, and a sound dropped anywhere on the page is loaded. Three faults
+    of the old bar are gone: a click on the timeline while playing started
+    the sound again from zero and then froze the face with the sound still
+    running; pause lost its place; and with loop on, the time ran past the
+    end and the line stayed there.
+  - *Light and dark* (T). The theme is the panels'. A face still in the
+    stock colours changes with it; one with colours of its own keeps them.
+  - *Personas.* What the editor called presets are saved by name as files in
+    the browser's Origin Private File System, or in localStorage where the
+    browser has none: save, load, rename, delete, export one or all, import.
+    Each is listed as a small picture of the face with its name under it.
+    A persona is the preset document with `lipSync` in it, so `loadPreset()`
+    reads it as it is; its picture is a file of its own beside it. Presets
+    the earlier editor kept in localStorage are copied in once, the
+    originals left in place.
+  - *The bundled faces.* The first time the editor opens, the four faces in
+    `examples/presets/` are put in the persona list, each with its picture.
+    Once only: one that is deleted stays deleted.
+  - *Embedding.* A page that embeds the editor can name one file of its own
+    in the address, `editor.html?host=editor.host.js` (a file beside the
+    page). It runs before the editor starts and may set
+    `window.WIREFACE_EDITOR_HOST` to give a copy of Babylon.js to load
+    before the CDNs (`babylon`), a place to keep personas instead of the
+    browser's storage (`store`), and the faces to list and to open on
+    (`bundled`); the top of the page's script describes each. Babylon.js
+    already on the page is used as it is. In a frame with no storage at all
+    (a sandboxed one) personas are kept in memory and the editor still runs.
+    Without a host file the page behaves as before.
+  - The editor's own engine has the library's blink fix and lip-shape keys,
+    and lays a mood's `jawOpen` under speech as the library does.
+- **The four bundled presets** in `examples/presets/` are brought up to the
+  current document: each carries every `renderConfig` key the library holds
+  (its own values unchanged, the rest at the defaults it was drawn with), a
+  `lipSync` block at the library's defaults, and a short `name`
+  (`red brows`, `red blocks`, `red dense`, `blue sparse`). They draw the
+  faces they drew in v1.3.0. As before they name no background and no
+  camera view, so loading one keeps the page's.
+- `examples/demo.html` and `examples/editor.html` load the bundled sample on
+  open, so play works without choosing a file.
+
 ## [1.3.0] — 2026-11-24
 
 Streamed speech on a clock. Specified in
@@ -454,7 +615,10 @@ Initial release.
 - CDN distribution via jsDelivr + unpkg, both indented (`wireface.js`) and
   minified (`dist/wireface.min.js`) flavors.
 
-[Unreleased]: https://github.com/styk-tv/wireface/compare/v1.1.5...HEAD
+[Unreleased]: https://github.com/styk-tv/wireface/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/styk-tv/wireface/compare/v1.3.0...v1.4.0
+[1.3.0]: https://github.com/styk-tv/wireface/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/styk-tv/wireface/compare/v1.1.5...v1.2.0
 [1.1.5]: https://github.com/styk-tv/wireface/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/styk-tv/wireface/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/styk-tv/wireface/compare/v1.1.2...v1.1.3

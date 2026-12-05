@@ -12,7 +12,9 @@
     3. STREAM     speech arrives as PCM chunks, not as a file: pushAudio(chunk,
                   rate, { run, end }) analyses each chunk as it lands and puts
                   the lips on a clock — slightly ahead of the sound, closed as it
-                  ends. A person cutting in is cutAudio().
+                  ends. A person cutting in is cutAudio(). Click another face
+                  mid-utterance and the speech changes hands without the two
+                  being heard at once.
     4. EVENTS     the page does not guess who is speaking: speechstart and
                   speechend come from what the lips actually do.
 
@@ -105,10 +107,16 @@ setInterval(() => faces.forEach(f => { f.label.textContent = f.wf.getBehaviour()
 /* 3. STREAM — speech as PCM chunks. Here the chunks are cut from the bundled
       sample to stand in for a TTS stream: 50 ms of 22.05 kHz int16 at a time,
       handed to the floor face as they "arrive". Each utterance is a run: its
-      id travels with every chunk, and its last chunk says so. */
+      id travels with every chunk, and its last chunk says so.
+      Each face sounds its own chunks, so only one may be fed at a time: when
+      the floor changes hands mid-utterance, the face that was speaking says
+      what it already has and no more, and the new one starts as that runs
+      out — a new run, so the two are never heard at once. */
 const RATE = 22050, CHUNK = Math.round(RATE * 0.05);
 let pcm = null, cursor = 0, timer = null, silent = false, run = 0;
+let speaker = -1, busyUntil = 0, loading = false;
 const EMPTY = new Int16Array(0);
+const runId = () => 'utterance-' + run;
 
 async function loadPcm() {
   const bytes = await fetch('Wireface-001-kokoro-santa.mp3').then(r => r.arrayBuffer());
@@ -118,26 +126,42 @@ async function loadPcm() {
   pcm = new Int16Array(x.length);
   for (let i = 0; i < x.length; i++) pcm[i] = Math.max(-1, Math.min(1, x[i])) * 32767;
 }
+/* the run so far ends here: its face plays out what is queued, then speechend */
+function endRun() {
+  if (speaker < 0) return;
+  const left = faces[speaker].wf.pushAudio(EMPTY, RATE, { run: runId(), end: true });
+  busyUntil = Math.max(busyUntil, performance.now() + left * 1000);
+  speaker = -1;
+}
 function pump() {
+  let first = false;
+  if (speaker !== floor) { endRun(); speaker = floor; run++; first = true; }   // the floor face takes over
+  const wf = faces[speaker].wf;
   // keep ~150 ms queued ahead, like a network sender would
-  let ahead = faces[floor].wf.pushAudio(EMPTY, RATE);     // an empty chunk reports what is queued
+  let ahead = wf.pushAudio(EMPTY, RATE);                  // an empty chunk reports what is queued
   while (ahead < 0.15 && cursor < pcm.length) {
     const chunk = pcm.subarray(cursor, cursor + CHUNK);
     cursor += CHUNK;
-    ahead = faces[floor].wf.pushAudio(chunk, RATE, { audible: !silent, run: 'utterance-' + run, end: cursor >= pcm.length });
+    const opts = { audible: !silent, run: runId(), end: cursor >= pcm.length };
+    if (first) { opts.delay = Math.max(0.05, (busyUntil - performance.now()) / 1000); first = false; }   // …once the last face is done
+    ahead = wf.pushAudio(chunk, RATE, opts);
   }
-  if (cursor >= pcm.length) { clearInterval(timer); timer = null; cursor = 0; showStream(); }   // it plays out, then speechend
+  if (cursor >= pcm.length) {                             // it plays out, then speechend
+    busyUntil = Math.max(busyUntil, performance.now() + ahead * 1000); speaker = -1;
+    clearInterval(timer); timer = null; cursor = 0; showStream();
+  }
 }
 const showStream = () => { document.getElementById('stream').textContent = timer ? '■ cut in' : '▶ stream speech'; };
 async function startStream() {
-  if (!pcm) await loadPcm();
-  run++;
+  if (loading) return;                        // a second click while the sample is still loading
+  if (!pcm) { loading = true; try { await loadPcm(); } finally { loading = false; } }
   timer = setInterval(pump, 40); pump();
   showStream();
 }
 function stopStream() {                       // a person cut in: drop what is queued, now
   clearInterval(timer); timer = null; cursor = 0;
   faces.forEach(f => f.wf.cutAudio());
+  speaker = -1; busyUntil = 0;
   showStream();
 }
 document.getElementById('stream').onclick = () => timer ? stopStream() : startStream();

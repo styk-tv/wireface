@@ -34,6 +34,10 @@
  *                                             returns the unsubscribe function)
  *   detachAudio()                 → void
  *   getPreset()                   → object   (the face's design, as loadPreset() takes it)
+ *   setLipSync(partial)           → void     (lip-sync method and its tuning: { method: 'blend' |
+ *                                             'classic', gate, smoothing, bands: { low, mid, high,
+ *                                             sib, air } }, or { blend: {…}, classic: {…} })
+ *   getLipSync()                  → object   ({ method, blend, classic }: both methods' settings)
  *   setMood(name)                 → void     ('neutral','happy','sad','angry','fear','surprise','sleep')
  *   setBehaviour(name, opts?)     → bool     (named framing recipe: yaw, pitch, zoom, dim, mood —
  *                                             glides there; opts { side, glide, for }; null clears)
@@ -167,6 +171,14 @@
     nose_sneer_R:      { uv:[0.58, 0.55], d:[ 0.00, 0.03, 0.02], r: 0.08 },
   };
 
+  /* The six lip-shape keys of the config: their values at rest, and the range
+     each is kept to. The mesh's anchor ring measures from the lips at rest, so
+     turning a key moves the mesh with the drawn line. A value outside its
+     range is clamped (lipPeak at 0 or 1 would divide by zero); one that is
+     not a number is ignored. */
+  const LIP_SHAPE_REST = { mouthWidth: 1, lipUpperAmp: 1, lipLowerAmp: 1, lipPeak: 0.45, lipBow: 1, lipRound: 0 };
+  const LIP_SHAPE_RANGE = { mouthWidth: [0.5, 1.8], lipUpperAmp: [0, 3], lipLowerAmp: [0, 3], lipPeak: [0.15, 0.85], lipBow: [-2, 4], lipRound: [0, 1] };
+
   const DEFAULT_CONFIG = {
     mode: 'wire',          // 'wire' | 'edges' | 'shaded'
     meshCols: 17,
@@ -208,6 +220,14 @@
     // animal / crocodile-mouth distortions. Stack on top of jawExtend (which
     // is jawOpen-driven). Default 0 = current behavior.
     upperJawProtrude: 0.0, lowerJawProtrude: 0.0,
+    // The shape of the lips, apart from what the sound does to them. At
+    // these values the mouth is the one drawn before the keys existed.
+    mouthWidth: 1.0,       // width, corner to corner [0.5, 1.8]
+    lipUpperAmp: 1.0,      // how far the upper lip lifts as the mouth opens [0, 3]
+    lipLowerAmp: 1.0,      // how far the lower lip drops [0, 3]
+    lipPeak: 0.45,         // where a lip reaches its full height: 0 the middle, 1 the corner [0.15, 0.85]
+    lipBow: 1.0,           // depth of the dip in the middle of each lip [-2, 4]
+    lipRound: 0.0,         // 0 = drawn through five points, corners pointed; 1 = the arc of an ellipse [0, 1]
     cameraView: 'three-q', // initial view
     // scene clear colour behind the face. Saved with the preset like every
     // other colour, so each face can carry its own backdrop.
@@ -273,10 +293,51 @@
   /* ── spectrum for the speech timeline ──
      What an AnalyserNode computes, done here on the samples themselves:
      fftSize 1024 at 48 kHz, one frame every 800 samples (60 per second),
-     smoothingTimeConstant 0.4. Radix-2 FFT, in place. */
-  const AN_RATE = 48000, FFT_N = 1024, AN_HOP = 800, AN_SMOOTH = 0.4;
+     smoothed over time by the lip-sync method's smoothing, as
+     smoothingTimeConstant does. Radix-2 FFT, in place. */
+  const AN_RATE = 48000, FFT_N = 1024, AN_HOP = 800;
   const HOP_MS = 1000 * AN_HOP / AN_RATE;
+  const SEAM_DRIFT = 0.02;   // seconds the audio clock may run from the page clock before a chunk is re-placed
+  const SEAM_FADE = 0.005;   // seconds two audible chunks of a run overlap, crossfading
+  const CLOCK_WAIT = 2000;   // ms an audible run waits for an output device that is starting
+  const CLOCK_REFUSED = 300; // …and for a context the browser will not start (no user gesture yet)
   const FFT_REV = new Uint16Array(FFT_N), FFT_COS = new Float32Array(FFT_N / 2), FFT_SIN = new Float32Array(FFT_N / 2);
+
+  /* ── lip-sync methods ──
+     Two ways of reading lips from sound, kept side by side (setLipSync):
+       blend    the jaw follows the loudest band; mouth shapes are blended by
+                each band's share of the spectrum. The default.
+       classic  the jaw follows the loudness of the waveform; one mouth shape
+                at a time, chosen by which band leads.
+     Each has its own gate (below it the mouth is shut: the loudest band's
+     energy for blend, the waveform's rms for classic), its own smoothing of
+     the spectrum over time (an AnalyserNode's smoothingTimeConstant), and its
+     own five frequency bands, in Hz. */
+  const LIP_METHODS = ['blend', 'classic'];
+  const LIP_BANDS = ['low', 'mid', 'high', 'sib', 'air'];
+  const LIP_DEFAULTS = {
+    blend:   { gate: 0.08,  smoothing: 0.4,  bands: { low: [200, 700], mid: [700, 2000], high: [2000, 4000], sib: [4000, 8000], air: [1500, 5000] } },
+    classic: { gate: 0.012, smoothing: 0.55, bands: { low: [80, 700],  mid: [700, 1800], high: [1800, 3500], sib: [4000, 9000], air: [9000, 15000] } },
+  };
+  function copyLipSettings(s) {
+    const bands = {};
+    for (const b of LIP_BANDS) bands[b] = [s.bands[b][0], s.bands[b][1]];
+    return { gate: s.gate, smoothing: s.smoothing, bands };
+  }
+  /* take what is usable from `src` into one method's settings; the rest is ignored */
+  function mergeLipSettings(dst, src) {
+    const num = v => typeof v === 'number' && isFinite(v);
+    if (num(src.gate)) dst.gate = Math.max(0, Math.min(1, src.gate));
+    if (num(src.smoothing)) dst.smoothing = Math.max(0, Math.min(0.95, src.smoothing));
+    if (src.bands && typeof src.bands === 'object') {
+      for (const b of LIP_BANDS) {
+        const e = src.bands[b];
+        if (!Array.isArray(e) || e.length !== 2 || !num(e[0]) || !num(e[1])) continue;
+        const lo = Math.max(20, Math.min(20000, e[0])), hi = Math.max(20, Math.min(20000, e[1]));
+        if (lo < hi) dst.bands[b] = [lo, hi];
+      }
+    }
+  }
   const BLACKMAN = new Float32Array(FFT_N);
   for (let i = 0; i < FFT_N; i++) {
     let r = 0;
@@ -500,10 +561,15 @@
     const mouthBaseHW = 0.27;
 
     /* lip target — SAME formula used by both the bezier overlay and the mesh
-       anchor pass so they animate identically */
-    function lipTarget(xRel, isUpper, p) {
+       anchor pass so they animate identically. `shape` holds the six
+       lip-shape keys (the config when left out); `flat` leaves the rounding
+       out, for the drawn line, which is rounded along its length in
+       roundLipPath(). At LIP_SHAPE_REST every number is the one this function
+       gave before the keys existed. */
+    function lipTarget(xRel, isUpper, p, shape, flat) {
+      const s = shape || config;
       const cx = mouthCenterUV.x, cy = mouthCenterUV.y, cz = mouthCenterUV.z;
-      const hw = mouthBaseHW * (1 + p.width * 0.40) * (1 - p.round * 0.40);
+      const hw = mouthBaseHW * s.mouthWidth * (1 + p.width * 0.40) * (1 - p.round * 0.40);
       const vAmp = config.lipVertAmp;
       const closeF = config.lipPressForce;
       const sep = p.open * 0.16 * vAmp;
@@ -513,24 +579,30 @@
       const roundFwd = p.round * 0.07;
       const upperDip = 0.007 * (1 - p.lipPress * 0.55);
       const lowerDip = 0.022 * (1 - p.lipPress * 0.55);
+      // lipBow scales the whole dip, from each lip's two high points down to its
+      // middle: 1 is the dip as drawn, 0 is level, below 0 the middle turns outward.
+      // Written as an offset from the dip at rest, so that at 1 nothing is added.
+      const bowOff = 1 - s.lipBow;
+      // where each lip reaches its full height (0.45 above and 0.50 below, at rest)
+      const pk = s.lipPeak, pkLow = Math.min(0.9, pk + 0.05);
       let cp;
       if (isUpper) {
-        const upperY = cy + sep / 2 - compress + smileLift * 0.4;
+        const upperY = cy + (sep / 2) * s.lipUpperAmp - compress + smileLift * 0.4;
         cp = [
           [-1.00, cy + smileLift,    -roundFwd * 0.5],
-          [-0.45, upperY + 0.012,     0.012],
-          [ 0.00, upperY - upperDip,  0.018 + roundFwd],
-          [ 0.45, upperY + 0.012,     0.012],
+          [-pk,   upperY + 0.012,     0.012],
+          [ 0.00, upperY - upperDip + (0.012 + upperDip) * bowOff, 0.018 + roundFwd],
+          [ pk,   upperY + 0.012,     0.012],
           [ 1.00, cy + smileLift,    -roundFwd * 0.5],
         ];
       } else {
-        const lowerY = cy - sep / 2 + compress - jawDrop;
+        const lowerY = cy - (sep / 2) * s.lipLowerAmp + compress - jawDrop * s.lipLowerAmp;
         cp = [
-          [-1.00, cy + smileLift,        -roundFwd * 0.5],
-          [-0.50, lowerY - 0.005,         0.014],
-          [ 0.00, lowerY - lowerDip,      0.022 + roundFwd * 1.1],
-          [ 0.50, lowerY - 0.005,         0.014],
-          [ 1.00, cy + smileLift,        -roundFwd * 0.5],
+          [-1.00,  cy + smileLift,        -roundFwd * 0.5],
+          [-pkLow, lowerY - 0.005,         0.014],
+          [ 0.00,  lowerY - lowerDip + (lowerDip - 0.005) * bowOff, 0.022 + roundFwd * 1.1],
+          [ pkLow, lowerY - 0.005,         0.014],
+          [ 1.00,  cy + smileLift,        -roundFwd * 0.5],
         ];
       }
       xRel = Math.max(-1, Math.min(1, xRel));
@@ -538,9 +610,36 @@
       while (i < cp.length - 1 && xRel > cp[i + 1][0]) i++;
       i = Math.min(i, cp.length - 2);
       const t = (xRel - cp[i][0]) / (cp[i + 1][0] - cp[i][0]);
-      const yT = cp[i][1] * (1 - t) + cp[i + 1][1] * t;
+      let yT = cp[i][1] * (1 - t) + cp[i + 1][1] * t;
       const zO = cp[i][2] * (1 - t) + cp[i + 1][2] * t;
+      // rounding: toward the arc of an ellipse through the two corners and the middle
+      const r = flat ? 0 : s.lipRound;
+      if (r > 0) {
+        const yC = cy + smileLift;
+        const yE = yC + (cp[2][1] - yC) * Math.sqrt(Math.max(0, 1 - xRel * xRel));
+        yT += (yE - yT) * r;
+      }
       return V(cx + xRel * hw, yT, cz + zO);
+    }
+
+    /* a lip line drawn through its five points, moved toward the arc of an
+       ellipse through its two corners and its middle (r: 0 none, 1 all the way).
+       Each point goes toward the point of the arc with the same place along the
+       line, so the line stays one stroke whatever its shape; on the arc the
+       points are closer together toward the corners, where it turns fastest.
+       Same number of points out as in. */
+    function roundLipPath(path, r) {
+      const n = path.length, a = path[0], b = path[n - 1], mid = path[n >> 1];
+      const cx = (a.x + b.x) / 2, hw = (b.x - a.x) / 2;
+      if (!(hw > 1e-6)) return path;
+      const yC = (a.y + b.y) / 2, h = mid.y - yC;
+      const out = [];
+      for (let i = 0; i < n; i++) {
+        const th = Math.PI * i / (n - 1), q = path[i];
+        const xE = cx - hw * Math.cos(th), yE = yC + h * Math.sin(th);
+        out.push(V(q.x + (xE - q.x) * r, q.y + (yE - q.y) * r, q.z));
+      }
+      return out;
     }
 
     function eyeLidTargetFor(xRel, isUpper, eyeDef, blink, squint) {
@@ -712,7 +811,9 @@
           weight = Math.max(0, Math.min(1, weight));
           mouthRingVerts.push({
             idx: i, isUpper, xRel, weight,
-            baselineTarget: lipTarget(xRel, isUpper, NEUTRAL_MOUTH)
+            // from the lips at rest, whatever the lip-shape keys are now: a
+            // turned key then shows as a displacement of the ring
+            baselineTarget: lipTarget(xRel, isUpper, NEUTRAL_MOUTH, LIP_SHAPE_REST)
           });
         }
       }
@@ -1111,10 +1212,13 @@
     let mouthUpperMesh = null, mouthLowerMesh = null;
     function mouthLipPaths() {
       const p = computeMouthParams();
-      const upperXR = [-1.0, -0.45, 0.0, 0.45, 1.0];
-      const lowerXR = [-1.0, -0.5,  0.0, 0.5,  1.0];
-      const upper = smoothPath(upperXR.map(x => lipTarget(x, true,  p)), 18);
-      const lower = smoothPath(lowerXR.map(x => lipTarget(x, false, p)), 18);
+      const pk = config.lipPeak, pkLow = Math.min(0.9, pk + 0.05);
+      const upperXR = [-1.0, -pk,    0.0, pk,    1.0];
+      const lowerXR = [-1.0, -pkLow, 0.0, pkLow, 1.0];
+      let upper = smoothPath(upperXR.map(x => lipTarget(x, true,  p, null, true)), 18);
+      let lower = smoothPath(lowerXR.map(x => lipTarget(x, false, p, null, true)), 18);
+      const r = config.lipRound;
+      if (r > 0) { upper = roundLipPath(upper, r); lower = roundLipPath(lower, r); }
       return { upper, lower };
     }
 
@@ -1348,6 +1452,9 @@
       for (const ch of MOOD_CHANNELS) {
         let target = 0;
         for (const m of MOOD_NAMES) target += (MOODS[m][ch] || 0) * moodCurrentWeights[m];
+        // the idle blink shuts whatever the mood left open: 'sleep' stays
+        // shut, 'fear' keeps its wide eyes between blinks
+        if (_blinkPulse > 0 && (ch === 'eyeBlinkLeft' || ch === 'eyeBlinkRight')) target += _blinkPulse * (1 - target);
         stateTarget[ch] = target;
       }
       // A mood's jaw. jawOpen is not a mood channel — speech owns its target —
@@ -1362,25 +1469,33 @@
     /* ── idle micro-animations: blinks + saccades + head bob ── */
     let _nextBlink = 1.5 + Math.random() * 3;
     let _blinkAccum = 0;
+    const BLINK_S = 0.2;        // one blink: shut in 60 ms, held 70 ms, open in 70 ms
+    let _blinkAt = BLINK_S;     // seconds into the current blink; BLINK_S and over = none
+    let _blinkPulse = 0;        // 0..1 — how far the idle blink shuts the eyes this frame
     let _nextSaccade = 0.8 + Math.random() * 2;
     let _saccadeAccum = 0;
     let _saccTargetH = 0, _saccTargetV = 0;
     let _bobT = 0;
     const _bob = { headRotateX: 0, headRotateY: 0, headRotateZ: 0 };
     function idleAnimate(dt) {
-      // blinks
+      // blinks. The blink is kept as a pulse and laid over the mood's
+      // eyelids in updateMoodBlend(). Until v1.3.0 it was written to the
+      // eyelid targets here, the mood blend wrote them again later in the
+      // same frame, and the face never blinked.
       _blinkAccum += dt;
-      if (_blinkAccum > _nextBlink && !manualLock.eyeBlinkLeft && !manualLock.eyeBlinkRight) {
-        // start a quick blink: target=1, then return to 0
-        stateTarget.eyeBlinkLeft = 1;
-        stateTarget.eyeBlinkRight = 1;
-        setTimeout(() => {
-          stateTarget.eyeBlinkLeft = moodCurrentWeights.sleep > 0.5 ? 1 : 0;
-          stateTarget.eyeBlinkRight = moodCurrentWeights.sleep > 0.5 ? 1 : 0;
-        }, 110);
+      const blinkFrom = _blinkAt;
+      if (_blinkAt < BLINK_S) _blinkAt += dt;
+      else if (_blinkAccum > _nextBlink && !manualLock.eyeBlinkLeft && !manualLock.eyeBlinkRight) {
+        _blinkAt = 0;
         _blinkAccum = 0;
         _nextBlink = 1.5 + Math.random() * 3.5;
       }
+      // the most the blink shuts the eyes anywhere in the time this frame
+      // covers, so a blink is not stepped over at a few frames a second
+      if (blinkFrom >= BLINK_S) _blinkPulse = 0;                                  // none running (one that starts now shows from the next frame)
+      else if (_blinkAt < 0.06) _blinkPulse = _blinkAt / 0.06;                    // still shutting
+      else if (blinkFrom <= 0.13) _blinkPulse = 1;                                // the frame covers the held part
+      else _blinkPulse = (BLINK_S - blinkFrom) / (BLINK_S - 0.13);                // opening
       // micro-saccades
       _saccadeAccum += dt;
       if (_saccadeAccum > _nextSaccade && !manualLock.eyeLookH) {
@@ -1437,7 +1552,7 @@
       audioSource.loop = !!config.loopAudio;
       analyser = audioCtx.createAnalyser();
       analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.4;
+      analyser.smoothingTimeConstant = lip[lip.method].smoothing;
       audioFreqData = new Uint8Array(analyser.frequencyBinCount);
       outGain = audioCtx.createGain();
       outGain.gain.value = muted ? 0 : 1;
@@ -1508,7 +1623,7 @@
       const ctx = node.context;
       const an = ctx.createAnalyser();
       an.fftSize = 1024;
-      an.smoothingTimeConstant = 0.4;
+      an.smoothingTimeConstant = lip[lip.method].smoothing;
       const sink = ctx.createGain();
       sink.gain.value = 0;
       node.connect(an);
@@ -1517,17 +1632,33 @@
       ext = { node, an, sink, owned, keep: keepAnalysing(ctx, an), data: new Uint8Array(an.frequencyBinCount) };
     }
 
-    /* ── the lip analysis, as a pure function of five band energies ──
-       One allocation, two callers: the live analyser (playback, attached
-       audio) and the speech timeline (pushAudio). A lip frame is nine values:
-       [sil, jaw, SS, FF, O, aa, U, E, I]. */
+    /* ── which lip-sync method is in use, and each method's settings ── */
+    const lip = { method: 'blend', blend: copyLipSettings(LIP_DEFAULTS.blend), classic: copyLipSettings(LIP_DEFAULTS.classic) };
+    function getLipSync() {
+      return { method: lip.method, blend: copyLipSettings(lip.blend), classic: copyLipSettings(lip.classic) };
+    }
+    /* { method } switches. { gate, smoothing, bands } set the method named in
+       the same call, else the one in use. { blend: {…}, classic: {…} } sets
+       each without switching — the shape getLipSync() and a preset carry. */
+    function setLipSync(p) {
+      if (!p || typeof p !== 'object') return;
+      const named = LIP_METHODS.indexOf(p.method) >= 0 ? p.method : null;
+      for (const m of LIP_METHODS) if (p[m] && typeof p[m] === 'object') mergeLipSettings(lip[m], p[m]);
+      mergeLipSettings(lip[named || lip.method], p);
+      if (named) lip.method = named;
+    }
+
+    /* ── the lip analysis, as pure functions of five band energies ──
+       Two methods, the same two callers for each: the live analyser (playback,
+       attached audio) and the speech timeline (pushAudio). A lip frame is nine
+       values: [sil, jaw, SS, FF, O, aa, U, E, I]. */
     const LIP_SLOTS = ['viseme_sil', 'jawOpen', 'viseme_SS', 'viseme_FF', 'viseme_O',
                        'viseme_aa', 'viseme_U', 'viseme_E', 'viseme_I'];
     const LIP_SILENT = new Float32Array([1, 0, 0, 0, 0, 0, 0, 0, 0]);
-    function lipFrame(eLow, eMid, eHi, eSib, eAir, out) {
+    function lipFrameBlend(eLow, eMid, eHi, eSib, eAir, gate, out) {
       out.fill(0);
       const amp = Math.max(eLow, eMid, eHi, eSib);
-      if (amp < 0.08) { out[0] = 1; return out; }
+      if (amp < gate) { out[0] = 1; return out; }
       out[1] = amp * 0.7;
       // Proportional viseme allocation. v1.1.5: previous version was a
       // winner-takes-all branch tree where viseme_aa fired for any vowel-
@@ -1577,10 +1708,49 @@
       for (let i = i0; i <= i1; i++) { s += data[i]; n++; }
       return n ? (s / n) / 255 : 0;
     }
-    function lipFrameFromSpectrum(data, rate, out) {
-      return lipFrame(bandEnergy(data, rate, 200, 700), bandEnergy(data, rate, 700, 2000),
-                      bandEnergy(data, rate, 2000, 4000), bandEnergy(data, rate, 4000, 8000),
-                      bandEnergy(data, rate, 1500, 5000), out);
+    /* classic: the jaw is the loudness of the waveform, and one mouth shape is
+       chosen per frame by which band leads — a sibilant, a front vowel, a
+       back rounded vowel, an open vowel, else a hint of E. `rms` is the
+       waveform's, as an AnalyserNode's byte time-domain data gives it. */
+    function lipFrameClassic(eLow, eMid, eHi, eSib, eAir, rms, gate, out) {
+      out.fill(0);
+      if (!(rms > gate)) { out[0] = 1; return out; }
+      const amp = Math.min(1, rms * 4.5);
+      out[1] = amp * 0.7;
+      if (eSib > 0.35 && eSib > eMid) {                    // sibilance leads: SS, with FF for the air above it
+        out[2] = Math.min(1, eSib * 1.3);
+        out[3] = Math.min(0.6, eAir * 1.2);
+      } else if (eHi > eLow * 1.2 && eHi > 0.25) {         // front vowel
+        if (eHi > eMid) out[8] = Math.min(1, eHi * 1.4);
+        else out[7] = Math.min(1, eMid * 1.3);
+      } else if (eLow > eHi * 1.3 && eLow > 0.25) {        // back rounded vowel
+        if (eMid > eLow * 0.65) out[4] = Math.min(1, eLow * 1.2);
+        else out[6] = Math.min(1, eLow * 1.2);
+      } else if (eMid > 0.2 && eLow > 0.2) {               // open vowel
+        out[5] = Math.min(1, (eLow + eMid) * 0.6);
+      } else {
+        out[7] = Math.min(0.6, amp);
+      }
+      out[0] = Math.max(0, 1 - amp * 1.3);                 // a little rest left in, so quiet speech stays calm
+      return out;
+    }
+    /* a lip frame from a byte spectrum, by the method in use with its bands and gate */
+    function lipFrameFromSpectrum(data, rate, rms, out) {
+      const set = lip[lip.method], b = set.bands;
+      const eLow = bandEnergy(data, rate, b.low[0], b.low[1]), eMid = bandEnergy(data, rate, b.mid[0], b.mid[1]),
+            eHi = bandEnergy(data, rate, b.high[0], b.high[1]), eSib = bandEnergy(data, rate, b.sib[0], b.sib[1]),
+            eAir = bandEnergy(data, rate, b.air[0], b.air[1]);
+      return lip.method === 'classic' ? lipFrameClassic(eLow, eMid, eHi, eSib, eAir, rms, set.gate, out)
+                                      : lipFrameBlend(eLow, eMid, eHi, eSib, eAir, set.gate, out);
+    }
+    /* the rms of a waveform as getByteTimeDomainData reports it: bytes around 128 */
+    let _wave = null;
+    function analyserRms(an) {
+      if (!_wave || _wave.length !== an.fftSize) _wave = new Uint8Array(an.fftSize);
+      an.getByteTimeDomainData(_wave);
+      let s = 0;
+      for (let i = 0; i < _wave.length; i++) { const v = (_wave[i] - 128) / 128; s += v * v; }
+      return Math.sqrt(s / _wave.length);
     }
 
     const _liveFrame = new Float32Array(9);
@@ -1589,8 +1759,11 @@
       const an = ext ? ext.an : (isPlayingFlag ? analyser : null);
       if (!an) return;
       const data = ext ? ext.data : audioFreqData;
+      const smoothing = lip[lip.method].smoothing;
+      if (an.smoothingTimeConstant !== smoothing) an.smoothingTimeConstant = smoothing;
       an.getByteFrequencyData(data);
-      applyLipFrame(lipFrameFromSpectrum(data, an.context.sampleRate, _liveFrame));
+      const rms = lip.method === 'classic' ? analyserRms(an) : 0;
+      applyLipFrame(lipFrameFromSpectrum(data, an.context.sampleRate, rms, _liveFrame));
     }
 
     /* ── events ── */
@@ -1634,6 +1807,11 @@
       release: 0.18,                  // seconds over which the mouth closes into a known silence
       snapUntil: 0,                   // after a cut: close fast until this clock time
       gain: null, sources: [],        // audible chunks
+      audEnd: 0,                      // audio-clock time where the last audible chunk ends (0: nothing to continue)
+      tail: null,                     // that chunk's last SEAM_FADE seconds, for the next one to fade in
+      held: [], heldSecs: 0,          // audible chunks waiting for the audio clock, in order
+      heldAt: 0, heldTimer: 0,        // when the wait began; the timer that ends it
+      noClock: false,                 // the wait ran out: lips only, until the clock can be read
     };
     const _mix = new Float32Array(9);
     const queuedSeconds = () => Math.max(0, (tl.end - performance.now()) / 1000);
@@ -1644,24 +1822,67 @@
       const re = tl.re, im = tl.im, ring = tl.ring;
       for (let i = 0; i < FFT_N; i++) { re[i] = ring[(tl.ringPos + i) & (FFT_N - 1)] * BLACKMAN[i]; im[i] = 0; }
       fft(re, im);
-      const mag = tl.mag, bytes = tl.bytes;
+      const mag = tl.mag, bytes = tl.bytes, smooth = lip[lip.method].smoothing;
       for (let k = 0; k < FFT_N / 2; k++) {
         const m = Math.sqrt(re[k] * re[k] + im[k] * im[k]) / FFT_N;
-        mag[k] = AN_SMOOTH * mag[k] + (1 - AN_SMOOTH) * m;
+        mag[k] = smooth * mag[k] + (1 - smooth) * m;
         const b = mag[k] > 0 ? Math.floor((255 / 70) * (20 * Math.log10(mag[k]) + 100)) : 0;
         bytes[k] = b < 0 ? 0 : b > 255 ? 255 : b;
       }
-      tl.frames.push({ t, run, v: lipFrameFromSpectrum(bytes, AN_RATE, new Float32Array(9)) });
+      // classic reads loudness off the waveform, in the bytes getByteTimeDomainData gives
+      let rms = 0;
+      if (lip.method === 'classic') {
+        let sum = 0;
+        for (let i = 0; i < FFT_N; i++) {
+          let b = Math.floor(128 * (1 + ring[i]));
+          b = b < 0 ? 0 : b > 255 ? 255 : b;
+          const x = (b - 128) / 128;
+          sum += x * x;
+        }
+        rms = Math.sqrt(sum / FFT_N);
+      }
+      // q marks a frame the method called silent. Slot 0 cannot say so: a quiet
+      // voiced frame of the classic method keeps most of its rest shape.
+      const v = lipFrameFromSpectrum(bytes, AN_RATE, rms, new Float32Array(9));
+      tl.frames.push({ t, run, v, q: v[0] === 1 ? 1 : 0 });
     }
 
-    function playChunk(f32, rate, startP, run) {
+    /* Can the audio clock be read? A context that was just made says "running"
+       at once, but its clock stands still while the output device starts —
+       75 ms as a rule, most of a second on a cold device — and only then does
+       getOutputTimestamp pair it with the page clock. From its first reading
+       that pairing is accurate; before it, when a chunk will sound is a guess. */
+    function audioClockReady() {
+      ensureAudioCtx();
+      let ok = false;
+      if (audioCtx.state === 'running') {
+        if (!audioCtx.getOutputTimestamp) ok = audioCtx.currentTime > 0;
+        else { const ts = audioCtx.getOutputTimestamp(); ok = ts.contextTime > 0 && ts.performanceTime > 0; }
+      }
+      if (ok) tl.noClock = false;
+      return ok;
+    }
+
+    /* the audio clock has arrived (or will not): queue what was waiting for it */
+    function releaseHeld() {
+      tl.heldTimer = 0;
+      if (!tl.held.length) return;
+      if (!audioClockReady()) {
+        // a device that is starting is worth the wait. A context the browser
+        // will not start is not: there will be no sound, so the lips go on
+        // alone, and nothing is scheduled until the clock can be read.
+        const wait = audioCtx.state === 'running' ? CLOCK_WAIT : CLOCK_REFUSED;
+        if (performance.now() - tl.heldAt < wait) { tl.heldTimer = setTimeout(releaseHeld, 10); return; }
+        tl.noClock = true;
+      }
+      const held = tl.held;
+      tl.held = []; tl.heldSecs = 0;
+      for (const h of held) queueChunk(h.f32, h.rate, h.opts);
+    }
+
+    function playChunk(f32, rate, startP, run, cont) {
       ensureAudioCtx();
       if (!tl.gain) { tl.gain = audioCtx.createGain(); tl.gain.connect(audioCtx.destination); }
-      const buf = audioCtx.createBuffer(1, f32.length, rate);
-      buf.getChannelData(0).set(f32);
-      const src = audioCtx.createBufferSource();
-      src.buffer = buf;
-      src.connect(tl.gain);
       // page clock → audio clock. getOutputTimestamp pairs the two at the output
       // device, so the chunk is HEARD at startP; without it, fall back to the
       // context's own latency figures.
@@ -1669,8 +1890,36 @@
       const ts = audioCtx.getOutputTimestamp ? audioCtx.getOutputTimestamp() : null;
       if (ts && ts.performanceTime > 0 && ts.contextTime > 0) when = ts.contextTime + (startP - ts.performanceTime) / 1000;
       else when = audioCtx.currentTime + (startP - performance.now()) / 1000 - ((audioCtx.outputLatency || 0) + (audioCtx.baseLatency || 0));
-      const late = audioCtx.currentTime - when;
-      if (late <= 0) src.start(when);
+      // A chunk that continues its segment starts on the very sample the one
+      // before it ended on. The pairing above is good to about a tenth of a
+      // millisecond, so placing every chunk by it leaves each join a few
+      // samples open or doubled — a click, twenty a second at 50 ms chunks.
+      // The pairing places a segment's first chunk; it takes over again only
+      // when the two clocks have come SEAM_DRIFT apart.
+      const joined = cont && tl.audEnd > 0 && Math.abs(when - tl.audEnd) < SEAM_DRIFT;
+      if (joined) when = tl.audEnd;
+      // Placement is half of a clean join. Each chunk is its own source, and a
+      // browser renders every source alone: where the chunk's rate is not the
+      // context's, its last sample has no successor to be interpolated
+      // towards, and the frames after it are extrapolated — a click wherever
+      // the speech turns at a join. So the last SEAM_FADE seconds of a chunk
+      // fade out, and the chunk after it begins with those same samples
+      // fading in. The two add up to the speech, and every source is silent
+      // where it starts and where it ends.
+      const n = f32.length, lap = joined ? tl.tail : null, c = lap ? lap.length : 0;
+      const buf = audioCtx.createBuffer(1, c + n, rate), d = buf.getChannelData(0);
+      for (let i = 0; i < c; i++) d[i] = lap[i] * i / c;
+      d.set(f32, c);
+      const k = Math.min(n, Math.round(rate * SEAM_FADE));
+      tl.tail = f32.slice(n - k);
+      for (let i = 0; i < k; i++) d[c + n - k + i] *= 1 - i / k;
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(tl.gain);
+      tl.audEnd = when + n / rate;
+      const t0 = when - c / rate;                  // the source starts with the samples it carries over
+      const late = audioCtx.currentTime - t0;
+      if (late <= 0) src.start(t0);
       else if (late < buf.duration) src.start(0, late);
       else return;
       const rec = { src, run, startP };
@@ -1718,19 +1967,44 @@
     function pushAudio(samples, sampleRate, opts) {
       opts = opts || {};
       const run = opts.run;
-      if (run !== undefined && tl.cut.indexOf(run) >= 0) return queuedSeconds();
-      if (!samples || (!samples.length && !samples.byteLength)) {
-        if (opts.end && run === tl.run) tl.ended = true;
-        return queuedSeconds();
-      }
-      let f32 = samples;
-      if (!(samples instanceof Float32Array)) {
-        const i16 = (samples instanceof Int16Array) ? samples
-                  : new Int16Array(samples.buffer || samples, samples.byteOffset || 0, Math.floor(samples.byteLength / 2));
-        f32 = new Float32Array(i16.length);
-        for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768;
+      const queued = () => queuedSeconds() + tl.heldSecs;
+      if (run !== undefined && tl.cut.indexOf(run) >= 0) return queued();
+      const empty = !samples || (!samples.length && !samples.byteLength);
+      if (empty && !opts.end) return queued();
+      let f32 = null;
+      if (!empty) {
+        f32 = samples;
+        if (!(samples instanceof Float32Array)) {
+          const i16 = (samples instanceof Int16Array) ? samples
+                    : new Int16Array(samples.buffer || samples, samples.byteOffset || 0, Math.floor(samples.byteLength / 2));
+          f32 = new Float32Array(i16.length);
+          for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768;
+        }
       }
       const rate = sampleRate > 0 ? sampleRate : AN_RATE;
+      // An audible chunk is placed on the audio clock, and a new AudioContext
+      // has none to read yet. Chunks placed by guesswork sound tens of
+      // milliseconds late, and the ones after them, placed properly, play on
+      // top of them. So the run waits: its chunks are kept, in order, and
+      // queued when the clock arrives as if they had just come in. The first
+      // run of an instance starts a moment later, whole, its lips with it.
+      if (tl.held.length || (f32 && opts.audible && !audioClockReady() && !tl.noClock)) {
+        if (!tl.held.length) tl.heldAt = performance.now();
+        tl.held.push({ f32: f32 === samples ? f32.slice() : f32, rate, opts: Object.assign({}, opts) });
+        if (f32) tl.heldSecs += f32.length / rate;
+        if (!tl.heldTimer) tl.heldTimer = setTimeout(releaseHeld, 10);
+        return queued();
+      }
+      return queueChunk(f32, rate, opts);
+    }
+
+    /* put a chunk on the timeline: lips on the page clock, sound on the audio clock */
+    function queueChunk(f32, rate, opts) {
+      const run = opts.run;
+      if (!f32) {                                  // an empty chunk that ends its run
+        if (run === tl.run) tl.ended = true;
+        return queuedSeconds();
+      }
       if (typeof opts.lead === 'number') tl.lead = Math.max(0, Math.min(0.5, opts.lead));
       if (typeof opts.release === 'number') tl.release = Math.max(0, Math.min(0.5, opts.release));
       const nowP = performance.now();
@@ -1741,7 +2015,8 @@
       else start = tl.end > nowP ? tl.end : nowP + Math.max(0, num(opts.delay, 0.05)) * 1000;
       // a chunk that follows the previous one (within 40 ms) continues its
       // segment: the analysis window and the resampler carry across the seam
-      if (run === tl.run && rate === tl.inRate && tl.end > 0 && Math.abs(start - tl.end) < 40) start = tl.end;
+      const cont = run === tl.run && rate === tl.inRate && tl.end > 0 && Math.abs(start - tl.end) < 40;
+      if (cont) start = tl.end;
       else {
         if (start < tl.end) dropQueued(undefined, start);      // an earlier play time replaces what was queued after it
         tl.ring.fill(0); tl.ringPos = 0; tl.sinceHop = 0; tl.mag.fill(0);
@@ -1766,7 +2041,8 @@
       tl.phase = pos - n; tl.last = f32[n - 1];
 
       const dur = n / rate * 1000;
-      if (opts.audible) playChunk(f32, rate, start, run);
+      if (opts.audible && audioClockReady()) playChunk(f32, rate, start, run, cont);
+      else tl.audEnd = 0;                          // a silent chunk: the next audible one is placed afresh
       tl.end = start + dur;
       if (opts.end) tl.ended = true;
       tl.active = true; tl.dry = 0;
@@ -1778,8 +2054,17 @@
        remembered as cut, so chunks of it still on the wire are dropped when
        they land. */
     function cutAudio(run) {
-      const id = run !== undefined ? run : tl.run;
-      if (id !== undefined && tl.cut.indexOf(id) < 0) { tl.cut.push(id); if (tl.cut.length > 256) tl.cut.shift(); }
+      const remember = id => { if (id !== undefined && tl.cut.indexOf(id) < 0) { tl.cut.push(id); if (tl.cut.length > 256) tl.cut.shift(); } };
+      if (tl.held.length) {                        // chunks still waiting for the audio clock
+        const keep = [];
+        let secs = 0;
+        for (const h of tl.held) {
+          if (run === undefined || h.opts.run === run) remember(h.opts.run);
+          else { keep.push(h); if (h.f32) secs += h.f32.length / h.rate; }
+        }
+        tl.held = keep; tl.heldSecs = secs;
+      }
+      remember(run !== undefined ? run : tl.run);
       dropQueued(run);
       if (run === undefined || run === tl.run) {
         // the queue now ends where what is left of other runs ends
@@ -1805,26 +2090,26 @@
       if (tl.head > 512) { frames.splice(0, tl.head); tl.head = 0; }
       const prev = tl.prev, next = frames[tl.head];
       const fresh = prev && t - prev.t < 2.5 * HOP_MS;
-      let f = LIP_SILENT;
+      let f = LIP_SILENT, q = 1;                             // q: how silent this moment is, 1 = silence
       if (fresh) {
-        f = prev.v;
+        f = prev.v; q = prev.q;
         if (next && next.t - prev.t < 2.5 * HOP_MS) {       // between two frames: blend, so any frame rate reads smoothly
           const a = (t - prev.t) / (next.t - prev.t);
           for (let i = 0; i < 9; i++) _mix[i] = prev.v[i] + (next.v[i] - prev.v[i]) * a;
-          f = _mix;
+          f = _mix; q = prev.q + (next.q - prev.q) * a;
         }
       }
       // Closing into silence. The channels are smoothed, so a mouth told to
       // close when the sound stops is still open ~200 ms later. The timeline
       // knows the silence is coming: over the last `release` seconds before
       // it, the open shapes taper off, and the mouth is shut as the sound ends.
-      if (fresh && f[0] < 0.5 && tl.release > 0) {
+      if (fresh && q < 0.5 && tl.release > 0) {
         const R = tl.release * 1000;
         let toSilence = Infinity, lastT = prev.t;
         for (let i = tl.head; i < frames.length; i++) {
           const fr = frames[i];
           if (fr.t - t > R || fr.t - lastT > 2.5 * HOP_MS) { if (fr.t - lastT > 2.5 * HOP_MS) toSilence = lastT + HOP_MS - t; lastT = -1; break; }
-          if (fr.v[0] >= 0.5) { toSilence = fr.t - t; lastT = -1; break; }
+          if (fr.q >= 0.5) { toSilence = fr.t - t; lastT = -1; break; }
           lastT = fr.t;
         }
         // the queue ends inside the window: silence follows only if the run was flagged as ended
@@ -1840,7 +2125,7 @@
       if (fresh) {
         tl.dry = 0;
         if (tl.spoke && prev.run !== tl.spokeRun) { tl.spoke = false; emit('speechend', { run: tl.spokeRun, reason: 'end' }); }
-        if (!tl.spoke && f[0] < 0.5) { tl.spoke = true; tl.spokeRun = prev.run; emit('speechstart', { run: prev.run }); }
+        if (!tl.spoke && q < 0.5) { tl.spoke = true; tl.spokeRun = prev.run; emit('speechstart', { run: prev.run }); }
         return true;
       }
       if (next) return true;                                 // a gap before audio scheduled later: silent, still ours
@@ -2194,7 +2479,16 @@
         rc.browLineThickness !== undefined;
 
       const prevBackground = config.backgroundColor;
+      const prevLipShape = {};
+      for (const k in LIP_SHAPE_RANGE) prevLipShape[k] = config[k];
       Object.assign(config, rc);
+      // the lip-shape keys: clamped to their ranges, and a value that is not
+      // a number does not replace the stored one
+      for (const k in LIP_SHAPE_RANGE) {
+        if (rc[k] === undefined) continue;
+        const v = rc[k], lim = LIP_SHAPE_RANGE[k];
+        config[k] = (typeof v === 'number' && isFinite(v)) ? Math.max(lim[0], Math.min(lim[1], v)) : prevLipShape[k];
+      }
       // an unusable colour must not replace the stored one
       if (rc.backgroundColor !== undefined) {
         config.backgroundColor = prevBackground;
@@ -2241,6 +2535,8 @@
         personaMood = p.activeMood;
         applyMood(p.activeMood);
       }
+      // lip-sync method and tuning: a preset that says nothing keeps what is set
+      if (p.lipSync) setLipSync(p.lipSync);
     }
 
     /* ── public API ── */
@@ -2268,6 +2564,8 @@
       attachAudio,
       pushAudio,
       cutAudio,
+      setLipSync,
+      getLipSync,
       detachAudio,
       isSpeaking()      { return tl.spoke; },
       on,
@@ -2326,6 +2624,7 @@
           renderConfig: Object.assign({}, config),
           channelGains: gains,
           activeMood: personaMood,
+          lipSync: getLipSync(),
         };
       },
       /* live channel introspection — useful for editor channel meters that
@@ -2343,6 +2642,7 @@
       dispose() {
         _disposed = true;
         clearTimeout(behTimer);
+        clearTimeout(tl.heldTimer); tl.held = []; tl.heldSecs = 0;
         for (const n of CHANNEL_NAMES) clearTimeout(manualLock['_t_' + n]);
         try { detachAudio(); } catch (_) {}
         try { stopPlayback(); } catch (_) {}

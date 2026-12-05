@@ -123,12 +123,15 @@ document.addEventListener('keydown', e => {
 /* fetch the bundled TTS sample from jsDelivr's GitHub mirror (CORS-friendly,
    raw.githubusercontent.com isn't) and start playback. Browser autoplay
    policies require a user gesture for audio; on the playground that gesture
-   is the click on the Run button so it works there. Locally, if it doesn't,
-   space toggles play/pause. */
+   is the click on the Run button so it works there. Opened directly there
+   has been no gesture yet: play() would then report playing on a suspended
+   AudioContext, and the first ▶ or space would pause that silence instead
+   of starting the sound. So without a gesture the sample stays loaded and
+   stopped, and the first ▶ or space plays it. */
 fetch('https://cdn.jsdelivr.net/gh/styk-tv/wireface@main/examples/Wireface-001-kokoro-santa.mp3')
   .then(r => r.blob())
   .then(blob => wf.loadAudio(new File([blob], 'sample.mp3')))
-  .then(() => wf.play())
+  .then(() => { if (navigator.userActivation && navigator.userActivation.hasBeenActive) wf.play(); })
   .then(() => syncPlayIcon())
   .catch(() => {});
 

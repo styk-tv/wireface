@@ -196,6 +196,15 @@
    transport buttons + mood buttons + audio name display. Each panel is a
    self-contained little widget that knows nothing about the other one. */
 
+/* The bundled sample, fetched once and loaded into every panel so ▶ play
+   works without choosing a file. Resolves to null where it cannot be fetched
+   (a file:// page), and the panels then start empty as before. */
+const SAMPLE = 'Wireface-001-kokoro-santa.mp3';
+const defaultAudio = fetch(SAMPLE)
+  .then(r => (r.ok ? r.blob() : null))
+  .then(b => b && new File([b], SAMPLE, { type: 'audio/mpeg' }))
+  .catch(() => null);
+
 function mountPanel(panelEl) {
   const canvas      = panelEl.querySelector('[data-canvas]');
   const meta        = panelEl.querySelector('[data-meta]');
@@ -287,6 +296,11 @@ function mountPanel(panelEl) {
       console.warn('[wireface] unsupported file type', file.type, file.name);
     }
   }
+
+  /* --- default audio: the bundled sample, unless a file was dropped first --- */
+  defaultAudio.then(file => {
+    if (file && audioName.textContent === 'no audio loaded') ingestFile(file);
+  });
 
   /* --- expose for console poking --- */
   return wf;

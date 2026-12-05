@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!--
-  wireface — standalone editor (v011 — color palette · depth fade · jaw extend)
+  wireface — standalone editor (v013 — panels on the edges · waveform player · lip-line shape · light and dark)
   Repository:  https://github.com/styk-tv/wireface
   npm:         https://www.npmjs.com/package/wireface
   Copyright (c) 2026 Peter Styk
@@ -16,7 +16,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>WIREFACE v011 — color palette · depth fade · jaw extend</title>
+<title>WIREFACE editor v013</title>
 
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -24,19 +24,47 @@
 
 <style>
   :root {
+    --mono: 'IBM Plex Mono', 'JetBrains Mono', ui-monospace, monospace;
+    --panel-w: 216px;
+    /* the panels — dark */
     --bg: #000000;
     --fg: #f4f4f0;
     --dim: #6a6a64;
+    --label: #9d9d95;
     --accent: #f5e663;
-    --grid: #1a1a18;
+    --accent-rgb: 245, 230, 99;
+    --on-accent: #000000;
+    --cool: #7fd4ff;
+    --hot: #ff5a5a;
     --panel: rgba(8, 8, 8, 0.78);
     --border: rgba(244, 244, 240, 0.12);
     --border-bright: rgba(244, 244, 240, 0.35);
-    --mono: 'IBM Plex Mono', 'JetBrains Mono', ui-monospace, monospace;
+    --well: rgba(255, 255, 255, 0.04);
+    /* the chrome that lies straight on the stage — brand, rails, player. Its
+       ink follows the face's background, whatever the theme. */
+    --ink: 255, 255, 255;
+    --ink-accent: #f5e663;
   }
+  :root[data-theme="light"] {
+    --bg: #f7f6f1;
+    --fg: #171715;
+    --dim: #a3a39b;
+    --label: #5c5c56;
+    --accent: #b85c00;
+    --accent-rgb: 184, 92, 0;
+    --on-accent: #ffffff;
+    --cool: #0a6fb3;
+    --hot: #c92a2a;
+    --panel: rgba(250, 249, 245, 0.88);
+    --border: rgba(23, 23, 21, 0.14);
+    --border-bright: rgba(23, 23, 21, 0.42);
+    --well: rgba(0, 0, 0, 0.05);
+  }
+  body.stage-light { --ink: 0, 0, 0; --ink-accent: #b85c00; }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--fg); font-family: var(--mono); font-weight: 300; -webkit-font-smoothing: antialiased; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #000; color: var(--fg); font-family: var(--mono); font-weight: 300; -webkit-font-smoothing: antialiased; }
+  [hidden] { display: none !important; }
 
   #renderCanvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; outline: none; cursor: grab; }
   #renderCanvas:active { cursor: grabbing; }
@@ -45,147 +73,266 @@
   .veil { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
   .veil.scan { background: repeating-linear-gradient(0deg, rgba(255,255,255,0.012) 0px, rgba(255,255,255,0.012) 1px, transparent 1px, transparent 3px); mix-blend-mode: overlay; }
   .veil.vig { background: radial-gradient(ellipse at center, transparent 50%, rgba(0,0,0,0.55) 100%); }
+  body.stage-light .veil.scan { display: none; }
+  body.stage-light .veil.vig { background: radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,0.10) 100%); }
 
-  /* ─── overlay grid ─── */
-  .overlay { position: fixed; inset: 0; pointer-events: none; z-index: 10; padding: 18px; display: grid; grid-template-columns: 320px 1fr 360px; grid-template-rows: auto 1fr auto; gap: 14px; }
-  .overlay > * { pointer-events: auto; }
+  /* ─── the frame ───
+     The face fills the window. Around it, on the four edges:
+       top     the name, the state, the read-outs
+       left    a rail of small icons, one a panel: personas · lip sync · track
+       right   a rail: mesh · mouth · eyes · jaw · overlay · style · colours · moods
+       bottom  the channel strip and the player, under the face
+     A panel is opened and put away by its icon (or the – in its corner). The
+     open ones pack toward their own edge, in their own order, so one left
+     open on its own still sits against its edge. The face and the player
+     keep to the middle of the room the panels leave. ─── */
 
-  /* ─── header ─── */
-  header { grid-column: 1 / -1; display: flex; align-items: baseline; justify-content: space-between; gap: 24px; padding: 4px 6px; }
-  header .brand { display: flex; align-items: baseline; gap: 14px; }
-  header .mark { font-family: var(--mono); font-weight: 600; letter-spacing: 0.18em; font-size: 13px; color: var(--fg); }
-  header .mark::before { content: '◣'; color: var(--accent); margin-right: 8px; }
-  header .sub { font-size: 10px; color: var(--dim); letter-spacing: 0.12em; text-transform: uppercase; }
-  header .sub::before { content: '/ '; color: var(--accent); }
-  header .meta { font-size: 10px; color: var(--dim); letter-spacing: 0.16em; text-transform: uppercase; display: flex; gap: 18px; }
-  header .meta b { color: var(--fg); font-weight: 400; }
+  /* chrome on the stage: dim, brighter under the pointer */
+  .chrome { color: rgba(var(--ink), 0.42); font-size: 9px; font-weight: 400; letter-spacing: 0.16em; text-transform: uppercase; white-space: nowrap; user-select: none; -webkit-user-select: none; }
+  button.ico, a.ico { flex: none; width: 26px; height: 24px; display: grid; place-items: center; position: relative; border: 0; background: none; padding: 0; color: rgba(var(--ink), 0.36); cursor: pointer; transition: color 0.12s; }
+  button.ico:hover, a.ico:hover { background: none; color: rgba(var(--ink), 0.95); }
+  button.ico.on { background: none; color: rgba(var(--ink), 0.85); }
+  button.ico.on:hover { color: rgba(var(--ink), 1); }
+  .ico svg { width: 15px; height: 15px; display: block; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .ico svg.solid { fill: currentColor; stroke: none; }
+  button.ico:focus-visible, a.ico:focus-visible, button.txt:focus-visible, .brand:focus-visible { outline: 1px solid var(--ink-accent); outline-offset: -1px; }
 
-  /* ─── panels ─── */
-  .panel { background: var(--panel); border: 1px solid var(--border); backdrop-filter: blur(8px); padding: 14px 14px 12px; font-size: 11px; }
-  .panel h3 { font-size: 10px; font-weight: 500; letter-spacing: 0.22em; text-transform: uppercase; color: var(--dim); margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
-  .panel h3 .num { font-family: var(--mono); color: var(--accent); font-size: 9px; letter-spacing: 0.05em; }
+  #top { position: fixed; top: 0; left: 0; right: 0; height: 34px; z-index: 12; display: flex; align-items: center; gap: 14px; padding: 0 8px 0 12px; pointer-events: none; }
+  #top > * { pointer-events: auto; }
+  .brand { display: inline-flex; align-items: baseline; gap: 10px; color: inherit; text-decoration: none; }
+  .brand .name { font-size: 11px; letter-spacing: 0.32em; color: rgba(var(--ink), 0.66); transition: color 0.12s; }
+  .brand:hover .name { color: rgba(var(--ink), 0.98); }
+  .brand .ver { letter-spacing: 0.14em; }
+  .status { display: flex; align-items: center; gap: 6px; }
+  .status .dot { width: 5px; height: 5px; border-radius: 50%; background: rgba(var(--ink), 0.4); }
+  .status.live .dot { background: var(--ink-accent); box-shadow: 0 0 8px var(--ink-accent); animation: pulse 1.2s infinite; }
+  .status.rec .dot { background: #ff3838; box-shadow: 0 0 8px #ff3838; animation: pulse 1.2s infinite; }
+  .stats { display: flex; align-items: baseline; gap: 12px; letter-spacing: 0.12em; }
+  .stats b { font-weight: 400; color: rgba(var(--ink), 0.78); font-variant-numeric: tabular-nums; }
+  .top-end { margin-left: auto; display: flex; align-items: center; }
 
-  /* left column */
-  #left { grid-column: 1; grid-row: 2; display: flex; flex-direction: column; gap: 14px; overflow: hidden; }
-  #right { grid-column: 3; grid-row: 2; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; overflow-x: hidden; padding-right: 4px; }
-  #bottom { grid-column: 1 / -1; grid-row: 3; }
+  .rail { position: fixed; top: 38px; z-index: 12; display: flex; flex-direction: column; }
+  #rail-left { left: 5px; }
+  #rail-right { right: 5px; }
+  /* a mark on the edge: this panel is open */
+  .rail .ico.on::after { content: ''; position: absolute; left: 0; top: 7px; width: 2px; height: 10px; background: var(--ink-accent); }
+  #rail-right .ico.on::after { left: auto; right: 0; }
+  .rail .gap { height: 10px; }
 
-  /* channel sliders */
-  .chan-list { overflow-y: auto; max-height: 100%; padding-right: 4px; }
-  .chan-list::-webkit-scrollbar { width: 4px; }
-  .chan-list::-webkit-scrollbar-track { background: transparent; }
-  .chan-list::-webkit-scrollbar-thumb { background: var(--border-bright); }
+  .dock { position: fixed; top: 38px; bottom: 8px; width: var(--panel-w); z-index: 10; display: flex; flex-flow: column wrap; align-content: flex-start; gap: 6px; pointer-events: none; }
+  #left { left: 36px; }
+  #right { right: 36px; flex-wrap: wrap-reverse; }
 
-  .chan-group { margin-bottom: 14px; }
-  .chan-group .label { font-size: 9px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--dim); margin-bottom: 6px; padding-left: 2px; }
-  .chan-group .label::after { content: ''; display: inline-block; width: 6px; height: 1px; background: var(--accent); margin-left: 8px; vertical-align: middle; }
+  .panel { pointer-events: auto; flex: none; width: var(--panel-w); background: var(--panel); border: 1px solid var(--border); backdrop-filter: blur(8px); padding: 6px 8px 8px; font-size: 10px; color: var(--fg); animation: panel-in 0.18s ease-out; }
+  #left .panel { --from-x: -10px; }
+  #right .panel { --from-x: 10px; }
+  #deck .panel { --from-y: 10px; }
+  @keyframes panel-in { from { opacity: 0; transform: translate(var(--from-x, 0), var(--from-y, 0)); } }
+  .panel.grow { flex: 1 1 200px; min-height: 160px; display: flex; flex-direction: column; }
+  .panel h3 { font-size: 9px; font-weight: 500; letter-spacing: 0.2em; text-transform: uppercase; color: var(--label); margin-bottom: 5px; padding-bottom: 4px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .panel h3 .num { margin-left: auto; color: var(--accent); font-size: 9px; font-weight: 400; letter-spacing: 0.04em; text-transform: none; overflow: hidden; text-overflow: ellipsis; }
+  .panel h3 button.hbtn { flex: none; width: 15px; height: 15px; border: 0; padding: 0; color: var(--label); }
+  .panel h3 button.hbtn:hover { background: none; color: var(--accent); }
+  .panel h3 button.hbtn:disabled:hover { color: var(--label); }
+  .panel h3 .min { margin-right: -3px; }
+  .panel h3 svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .sub-h { font-size: 8px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--dim); margin: 6px 0 2px; white-space: nowrap; }
 
-  .chan { display: grid; grid-template-columns: 88px 1fr 36px 18px; gap: 8px; align-items: center; padding: 3px 0; font-size: 10px; }
-  .chan-name { font-weight: 400; color: var(--fg); letter-spacing: 0.04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0.85; }
-  .chan-bar { position: relative; height: 14px; background: rgba(255,255,255,0.04); border: 1px solid var(--border); cursor: pointer; }
-  .chan-bar .fill { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, var(--fg) 0%, var(--accent) 100%); transition: width 0.05s linear; }
-  .chan-bar .live { position: absolute; right: 2px; top: 1px; bottom: 1px; width: 2px; background: var(--accent); opacity: 0; }
-  .chan-bar.active .live { opacity: 1; }
-  .chan-val { font-size: 10px; color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
+  /* ─── the bottom edge: channel strip over the player, under the face ─── */
+  #deck { position: fixed; z-index: 11; bottom: 8px; left: var(--deck-l, 262px); right: var(--deck-r, 484px); display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; transition: left 0.25s, right 0.25s; }
+  #deck > * { pointer-events: auto; max-width: 100%; }
 
-  /* per-channel gain knob — bipolar dial that scales how much that channel
-     contributes to mesh deformation. marker at top (0deg) = 1x (default),
-     full counter-clockwise (-135deg) = mute, full clockwise (+135deg) ≈ 4x. */
-  .knob { width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--border-bright); position: relative; cursor: ns-resize; background: rgba(255,255,255,0.02); flex-shrink: 0; touch-action: none; }
-  .knob:hover { border-color: var(--fg); }
-  .knob.gained { border-color: var(--accent); }
-  .knob-marker { position: absolute; left: calc(50% - 0.75px); top: 1px; width: 1.5px; height: 6px; background: var(--fg); transform-origin: 50% 7px; transform: rotate(0deg); pointer-events: none; }
-  .knob.gained .knob-marker { background: var(--accent); }
+  /* channels: thirty micro knobs, an LED over each, in four groups by what moves them */
+  .strip { width: auto; padding: 5px 8px 6px; }
+  .strip h3 { margin-bottom: 4px; }
+  .kgroups { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px 0; }
+  .kgroup { display: flex; flex-direction: column; gap: 3px; padding: 0 5px; border-left: 1px solid var(--border); }
+  .kgroup:first-child { border-left: 0; padding-left: 0; }
+  .kgroup:last-child { padding-right: 0; }
+  .kgroup .cap { font-size: 7.5px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--dim); white-space: nowrap; }
+  .kgroup .cap b { font-weight: 400; color: var(--label); }
+  .kgroup .krow { display: flex; }
+  .kn { width: 23px; display: flex; flex-direction: column; align-items: center; gap: 2px; cursor: ns-resize; touch-action: none; user-select: none; -webkit-user-select: none; outline: none; }
+  .kn .ledb { width: 15px; height: 9px; display: grid; place-items: center; border: 0; padding: 0; background: none; cursor: pointer; }
+  .kn .ledb:hover { background: none; }
+  .kn .led { width: 5px; height: 5px; border-radius: 50%; color: var(--accent); background: currentColor; opacity: 0.14; }
+  .kn .led.neg { color: var(--cool); }
+  .kn .ledb:hover .led { outline: 1px solid var(--fg); outline-offset: 1px; }
+  .kn .knob { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--border-bright); position: relative; background: var(--well); }
+  .kn .knob-marker { position: absolute; left: calc(50% - 0.75px); top: 2px; width: 1.5px; height: 5px; background: var(--fg); transform-origin: 50% 6px; transform: rotate(0deg); pointer-events: none; }
+  .kn .lab { font-size: 7.5px; line-height: 1; letter-spacing: 0.02em; color: var(--label); }
+  .kn:hover .knob, .kn:focus-visible .knob { border-color: var(--fg); }
+  .kn:hover .lab, .kn:focus-visible .lab { color: var(--fg); }
+  .kn.gained .knob { border-color: var(--accent); }
+  .kn.gained .knob-marker { background: var(--accent); }
+  .kn.held .knob { border-color: var(--cool); box-shadow: 0 0 6px var(--cool); }
+  /* a channel switched off: the LED is a ring, the knob stands back */
+  .kn.off .led { background: transparent; box-shadow: inset 0 0 0 1px var(--label) !important; opacity: 1 !important; }
+  .kn.off .knob { opacity: 0.3; }
+  .kn.off .lab { color: var(--dim); text-decoration: line-through; }
 
-  /* presets list inside SESSION panel */
-  .preset-list { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow-y: auto; padding-right: 2px; margin-top: 4px; }
-  .preset-list:empty::before { content: 'no presets yet — hit save'; font-size: 9px; color: var(--dim); padding: 6px 4px; letter-spacing: 0.08em; }
-  .preset-item { display: grid; grid-template-columns: 1fr 18px 18px; gap: 4px; align-items: center; padding: 5px 6px; background: rgba(255,255,255,0.02); border: 1px solid var(--border); font-size: 10px; cursor: pointer; transition: background 0.1s; }
-  .preset-item:hover { background: rgba(255,235,59,0.08); border-color: var(--accent); }
-  .preset-item .pname { color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: 0.04em; }
-  .preset-item .picon { color: var(--dim); text-align: center; cursor: pointer; font-size: 11px; line-height: 1; }
-  .preset-item .picon:hover { color: var(--accent); }
-  .preset-item .picon.del:hover { color: #ff5050; }
+  /* the player */
+  #bar { width: min(100%, 760px); display: flex; flex-direction: column; gap: 2px; padding: 0 2px; transition: opacity 0.35s; }
+  .wave-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+  .wave-row .t { font-size: 9.5px; letter-spacing: 0.06em; font-variant-numeric: tabular-nums; color: rgba(var(--ink), 0.6); min-width: 50px; }
+  .wave-row .t.tot { text-align: right; color: rgba(var(--ink), 0.36); }
+  #timeline { position: relative; height: 36px; cursor: pointer; touch-action: none; outline: none; }
+  #wave { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #playhead { position: absolute; top: 2px; bottom: 2px; width: 1px; margin-left: -0.5px; background: var(--ink-accent); box-shadow: 0 0 6px var(--ink-accent); pointer-events: none; }
+  #hoverhead { position: absolute; top: 4px; bottom: 4px; width: 1px; margin-left: -0.5px; background: rgba(var(--ink), 0.5); pointer-events: none; display: none; }
+  #hoverhead span { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); font-size: 8.5px; letter-spacing: 0.06em; color: rgba(var(--ink), 0.85); padding-bottom: 1px; }
+  #timeline:hover #hoverhead { display: block; }
+  .ctl-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; }
+  .ctl-row .l { display: flex; align-items: center; gap: 2px; min-width: 0; }
+  .ctl-row .c { display: flex; align-items: center; gap: 6px; }
+  .ctl-row .r { display: flex; align-items: center; justify-content: flex-end; min-width: 0; }
+  .ctl-row .sep { flex: none; width: 1px; height: 12px; margin: 0 6px; background: rgba(var(--ink), 0.16); }
+  #bar .ico { width: 28px; height: 26px; }
+  #bar .ico svg { width: 16px; height: 16px; }
+  #bar #btn-play { width: 34px; height: 30px; color: rgba(var(--ink), 0.7); }
+  #bar #btn-play:hover { color: rgba(var(--ink), 1); }
+  #bar #btn-play svg { width: 26px; height: 26px; }
+  #btn-play .i-pause, #btn-play.on .i-play, #btn-mute .i-off, #btn-mute.on .i-on, #btn-full .i-exit, #btn-full.on .i-enter { display: none; }
+  #btn-play.on .i-pause, #btn-mute.on .i-off, #btn-full.on .i-exit { display: block; }
+  #btn-loop.on, #btn-mute.on { color: var(--ink-accent); }
+  #audio-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; letter-spacing: 0.08em; text-transform: none; padding-left: 4px; }
+  button.txt { flex: none; border: 0; background: none; height: 24px; padding: 0 6px; font-size: 9px; letter-spacing: 0.14em; color: rgba(var(--ink), 0.38); }
+  button.txt:hover { background: none; color: rgba(var(--ink), 0.95); }
+  button.txt.on { background: none; color: rgba(var(--ink), 0.92); }
+  .file-drop { position: fixed; inset: 0; z-index: 30; display: none; place-items: center; background: rgba(0, 0, 0, 0.55); color: #fff; font-size: 12px; letter-spacing: 0.3em; text-transform: uppercase; pointer-events: none; }
+  body.dropping .file-drop { display: grid; }
 
-  /* color picker rows — native input[type=color] in our chrome */
-  .color-row { display: grid; grid-template-columns: 92px 1fr 36px; gap: 10px; align-items: center; padding: 3px 0; font-size: 10px; }
-  .color-row .ctl-name { font-weight: 400; color: var(--fg); letter-spacing: 0.04em; opacity: 0.85; }
-  .color-row input[type=color] { width: 100%; height: 18px; border: 1px solid var(--border-bright); background: transparent; cursor: pointer; padding: 1px; }
-  .color-row input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
-  .color-row input[type=color]::-webkit-color-swatch { border: none; }
-  .color-row .ctl-val { font-size: 10px; color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
-
-  /* buttons */
-  button, .btn { font-family: var(--mono); font-size: 10px; font-weight: 400; letter-spacing: 0.16em; text-transform: uppercase; background: transparent; color: var(--fg); border: 1px solid var(--border-bright); padding: 9px 12px; cursor: pointer; transition: all 0.12s; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+  /* ─── buttons in panels ─── */
+  button, .btn { font-family: var(--mono); font-size: 9px; font-weight: 400; letter-spacing: 0.12em; text-transform: uppercase; background: transparent; color: var(--fg); border: 1px solid var(--border-bright); height: 20px; padding: 0 7px; cursor: pointer; transition: background 0.12s, color 0.12s, border-color 0.12s; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; min-width: 0; }
   button:hover, .btn:hover { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .panel button:focus-visible, .btn:focus-within, input:focus-visible, .chip:focus-visible, .persona:focus-visible, .kn:focus-visible .knob { outline: 1px solid var(--accent); outline-offset: 1px; }
   button:disabled { opacity: 0.3; cursor: not-allowed; }
-  button:disabled:hover { background: transparent; color: var(--fg); border-color: var(--border-bright); }
-  button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
-  button.primary:hover { background: var(--fg); border-color: var(--fg); }
+  .panel button:disabled:hover { background: transparent; color: var(--fg); border-color: var(--border-bright); }
+  button.primary, .panel button.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  button.primary:hover, .panel button.on:hover { background: var(--fg); color: var(--bg); border-color: var(--fg); }
   button.recording { border-color: #ff3838; color: #ff3838; animation: pulse 1.2s infinite; }
   @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 
-  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-  .btn-row.three { grid-template-columns: repeat(3, 1fr); }
-  .btn-row.full { grid-template-columns: 1fr; }
+  .btn-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px; margin-top: 4px; }
+  .btn-row:first-of-type { margin-top: 0; }
+  .seg-row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; margin-bottom: 4px; }
+  .mood-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin-bottom: 4px; }
+  .mood-row button { padding: 0 2px; font-size: 8.5px; letter-spacing: 0.02em; }
 
-  /* file drop */
   .file-input { position: relative; }
-  .file-input input { position: absolute; opacity: 0; pointer-events: none; }
-  .file-name { font-size: 10px; color: var(--dim); margin-top: 6px; padding: 4px 6px; border-left: 2px solid var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  span.file-input { display: inline-flex; }
+  .file-input input { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  .file-name { font-size: 9px; color: var(--label); margin-top: 5px; padding: 1px 6px; border-left: 2px solid var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  /* mood pills */
-  .mood-row { display: flex; flex-wrap: wrap; gap: 4px; }
-  .mood-row button { padding: 6px 9px; font-size: 9px; flex: 1; min-width: 0; }
-  .mood-row button.on { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  /* ─── sliders: name · bar · value on one 19 px row ─── */
+  .ctl { display: grid; grid-template-columns: 70px minmax(0, 1fr) 30px; gap: 6px; align-items: center; height: 19px; font-size: 10px; }
+  .ctl-name { color: var(--fg); opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ctl-bar { position: relative; height: 11px; background: var(--well); border: 1px solid var(--border); cursor: ew-resize; touch-action: none; }
+  .ctl-bar:hover { border-color: var(--border-bright); }
+  .ctl-bar .fill { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, rgba(var(--accent-rgb), 0.25), rgba(var(--accent-rgb), 0.6)); pointer-events: none; }
+  .ctl-val { font-size: 9.5px; color: var(--label); text-align: right; font-variant-numeric: tabular-nums; }
 
-  /* render config sliders */
-  .ctl { display: grid; grid-template-columns: 78px 1fr 32px; gap: 8px; align-items: center; padding: 4px 0; font-size: 10px; }
-  .ctl-name { color: var(--fg); opacity: 0.78; letter-spacing: 0.04em; white-space: nowrap; }
-  .ctl-bar { position: relative; height: 14px; background: rgba(255,255,255,0.04); border: 1px solid var(--border); cursor: pointer; }
-  .ctl-bar .fill { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, rgba(245,230,99,0.25), rgba(245,230,99,0.6)); }
-  .ctl-val { font-size: 10px; color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
-  .seg-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 6px; }
-  .seg-row button { padding: 6px 4px; font-size: 9px; }
-  .seg-row button.on { background: var(--accent); color: var(--bg); border-color: var(--accent); }
-  .toggle-row { display: flex; align-items: center; justify-content: space-between; padding: 6px 0; font-size: 10px; color: var(--fg); opacity: 0.85; }
-  .toggle { width: 28px; height: 14px; background: rgba(255,255,255,0.06); border: 1px solid var(--border); position: relative; cursor: pointer; }
-  .toggle::after { content: ''; position: absolute; top: 1px; left: 1px; width: 10px; height: 10px; background: var(--dim); transition: all 0.15s; }
-  .toggle.on { background: rgba(245,230,99,0.2); border-color: var(--accent); }
-  .toggle.on::after { left: 15px; background: var(--accent); }
+  /* ─── switches: a chip with an LED ─── */
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+  .chips.top { margin: 0 0 4px; }
+  .chip { display: inline-flex; align-items: center; gap: 5px; height: 17px; padding: 0 6px; border: 1px solid var(--border); font-size: 9px; letter-spacing: 0.03em; color: var(--label); cursor: pointer; user-select: none; -webkit-user-select: none; white-space: nowrap; min-width: 0; }
+  .chip::before { content: ''; flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--dim); opacity: 0.6; }
+  .chip:hover { border-color: var(--fg); }
+  .chip.on { color: var(--fg); border-color: var(--border-bright); }
+  .chip.on::before { background: var(--accent); opacity: 1; box-shadow: 0 0 5px var(--accent); }
+  .ctl .chip { padding: 0 5px; justify-self: start; }
 
-  /* timeline */
-  #bottom { display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: center; padding: 12px 16px; background: var(--panel); border: 1px solid var(--border); backdrop-filter: blur(8px); }
-  .transport { display: flex; gap: 6px; align-items: center; }
-  .transport button { padding: 8px 10px; min-width: 38px; font-size: 11px; }
-  #timeline { position: relative; height: 28px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); cursor: pointer; }
-  #timeline .progress { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, rgba(245,230,99,0.18), rgba(245,230,99,0.4)); width: 0%; }
-  #timeline .head { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--accent); box-shadow: 0 0 6px var(--accent); transform: translateX(-50%); pointer-events: none; }
-  #timeline .ticks { position: absolute; inset: 0; background-image: repeating-linear-gradient(90deg, transparent 0, transparent 49px, var(--border) 49px, var(--border) 50px); }
-  .time-readout { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--fg); letter-spacing: 0.08em; min-width: 110px; text-align: right; }
-  .time-readout .dim { color: var(--dim); }
+  /* ─── colours: a block of swatches ─── */
+  .swatches { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px 4px; margin-bottom: 4px; }
+  .sw { display: flex; flex-direction: column; gap: 2px; font-size: 8px; line-height: 1; color: var(--label); letter-spacing: 0.02em; text-align: center; cursor: pointer; }
+  .sw input[type=color] { width: 100%; height: 17px; border: 1px solid var(--border-bright); background: transparent; cursor: pointer; padding: 1px; }
+  .sw input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
+  .sw input[type=color]::-webkit-color-swatch { border: none; }
+  .sw:hover { color: var(--fg); }
 
-  /* status indicator */
-  .status { display: flex; align-items: center; gap: 6px; font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--dim); }
-  .status .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--dim); }
-  .status.live .dot { background: var(--accent); box-shadow: 0 0 8px var(--accent); animation: pulse 1.2s infinite; }
-  .status.rec .dot { background: #ff3838; box-shadow: 0 0 8px #ff3838; animation: pulse 1.2s infinite; }
+  /* ─── lip sync: a band is a bar on a log axis, 20 Hz – 20 kHz, with lines
+     at 100 Hz, 1 kHz and 10 kHz. Its name is a switch: muted, the band is
+     taken out of what is heard and out of what moves the lips. ─── */
+  .band { display: grid; grid-template-columns: 38px minmax(0, 1fr) 30px 4px 36px; gap: 4px; align-items: center; height: 18px; }
+  .band button.bn { justify-content: flex-start; gap: 5px; width: 100%; height: 15px; padding: 0 3px; border-color: transparent; font-size: 10px; font-weight: 300; letter-spacing: 0; text-transform: none; color: var(--fg); }
+  .band button.bn:hover { background: transparent; color: var(--fg); border-color: var(--border-bright); }
+  .band .led { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); opacity: 0.14; }
+  .band.muted button.bn, .band.muted button.bn:hover { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .band.muted .led { background: var(--bg); opacity: 1 !important; box-shadow: none !important; }
+  .band-bar { position: relative; height: 11px; border: 1px solid var(--border); cursor: ew-resize; touch-action: none;
+    background:
+      linear-gradient(90deg, transparent calc(23.3% - 0.5px), var(--border-bright) 0, var(--border-bright) calc(23.3% + 0.5px), transparent 0),
+      linear-gradient(90deg, transparent calc(56.6% - 0.5px), var(--border-bright) 0, var(--border-bright) calc(56.6% + 0.5px), transparent 0),
+      linear-gradient(90deg, transparent calc(90% - 0.5px), var(--border-bright) 0, var(--border-bright) calc(90% + 0.5px), transparent 0),
+      var(--well); }
+  .band-bar:hover { border-color: var(--border-bright); }
+  .band-bar .seg { position: absolute; top: 0; bottom: 0; min-width: 3px; background: rgba(var(--accent-rgb), 0.45); border-left: 1px solid var(--accent); border-right: 1px solid var(--accent); pointer-events: none; }
+  .band.muted .band-bar .seg { background: repeating-linear-gradient(135deg, transparent 0 2px, var(--label) 2px 3px); border-color: var(--label); }
+  .band.muted input { text-decoration: line-through; }
+  .band .dash { color: var(--dim); text-align: center; }
 
-  /* corner crosshairs */
-  .crosshair { position: fixed; width: 14px; height: 14px; border: 1px solid var(--border-bright); pointer-events: none; z-index: 6; }
+  input[type=text] { font-family: var(--mono); font-size: 10px; font-weight: 300; color: var(--fg); background: var(--well); border: 1px solid var(--border-bright); height: 20px; padding: 0 6px; min-width: 0; width: 100%; border-radius: 0; }
+  input[type=text]::placeholder { color: var(--dim); }
+  .band input { height: 16px; padding: 0 2px; font-size: 9.5px; text-align: right; color: var(--label); background: transparent; border-color: transparent; font-variant-numeric: tabular-nums; }
+  .band input:hover, .band input:focus { color: var(--fg); border-color: var(--border-bright); }
+
+  /* ─── personas: a wall of small faces, a name under each ─── */
+  .row-in { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+  .persona-list { flex: 1 1 auto; min-height: 60px; overflow-y: auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; align-content: start; margin: 5px 0 1px; scrollbar-width: thin; scrollbar-color: var(--border-bright) transparent; }
+  .persona-list:empty { display: block; }
+  .persona-list:empty::before { content: 'none saved yet — set the face, name it, save'; font-size: 9px; color: var(--dim); padding: 4px 2px; display: block; }
+  .persona { position: relative; min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--border); cursor: pointer; }
+  .persona:hover { border-color: var(--border-bright); }
+  .persona.active { border-color: var(--accent); }
+  .persona .thumb { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--well); }
+  .persona div.thumb { display: grid; place-items: center; color: var(--dim); }
+  .persona div.thumb svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  .persona .pname { font-size: 8.5px; line-height: 1.25; letter-spacing: 0.01em; text-align: center; padding: 2px 2px 3px; min-height: 26px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+  .persona.active .pname { color: var(--accent); }
+  .persona .acts { position: absolute; top: 0; right: 0; display: none; background: var(--panel); border-left: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+  .persona:hover .acts, .persona:focus-within .acts { display: flex; }
+  .persona .pi { border: 0; width: 16px; height: 16px; padding: 0; color: var(--label); }
+  .persona .pi svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .persona .pi:hover { background: transparent; color: var(--accent); }
+  .persona .pi.delete:hover, .persona .pi.sure { color: var(--hot); }
+  .persona .pi.sure { animation: pulse 0.8s infinite; }
+  .persona .prename { height: 26px; padding: 0 2px; font-size: 8.5px; text-align: center; border-color: var(--accent); }
+  .note { font-size: 8.5px; line-height: 1.35; color: var(--label); margin-top: 4px; min-height: 12px; }
+  .note.bad { color: var(--accent); }
+
+  /* ─── controls hidden (L): the face and the player; the player steps
+     aside when the pointer rests ─── */
+  .crosshair { position: fixed; width: 14px; height: 14px; border: 1px solid rgba(var(--ink), 0.35); pointer-events: none; z-index: 6; display: none; }
   .crosshair.tl { top: 16px; left: 16px; border-right: 0; border-bottom: 0; }
   .crosshair.tr { top: 16px; right: 16px; border-left: 0; border-bottom: 0; }
   .crosshair.bl { bottom: 16px; left: 16px; border-right: 0; border-top: 0; }
   .crosshair.br { bottom: 16px; right: 16px; border-left: 0; border-top: 0; }
+  body.bare .crosshair { display: block; }
+  body.bare #top, body.bare .rail, body.bare .dock, body.bare #deck .panel { display: none; }
+  body.bare #deck { left: 24px; right: 24px; }
+  body.bare.idle #bar { opacity: 0; pointer-events: none; }
+  body.bare.idle, body.bare.idle #renderCanvas { cursor: none; }
 
-  /* coord readout */
-  .coord { position: fixed; bottom: 100px; right: 24px; font-size: 9px; color: var(--dim); letter-spacing: 0.1em; text-transform: uppercase; pointer-events: none; z-index: 6; text-align: right; line-height: 1.6; }
-  .coord b { color: var(--fg); font-weight: 400; }
-
-  /* slim layout when narrow */
-  @media (max-width: 1100px) {
-    .overlay { grid-template-columns: 280px 1fr; }
-    #right { display: none; }
+  /* ─── smaller windows: the sides become one column each and scroll ─── */
+  @media (max-width: 1239px), (max-height: 699px) {
+    .dock { flex-wrap: nowrap; overflow-y: auto; scrollbar-width: none; pointer-events: auto; }
+    #right { flex-wrap: nowrap; }
+    .dock::-webkit-scrollbar { display: none; }
+    .panel.grow { flex: none; }
+    .persona-list { max-height: 190px; }
+  }
+  @media (max-width: 1239px) {
+    .stats, .brand .ver { display: none; }
+  }
+  @media (max-width: 899px) {
+    .dock { bottom: var(--deck-h, 190px); }          /* the player takes the whole width: the sides end above it */
+    .ctl-row { grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 0; }
+    #audio-name { max-width: 40vw; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    button.recording, .status .dot, .persona .pi.sure { animation: none; }
+    .panel { animation: none; }
+    #bar, #deck { transition: none; }
   }
 </style>
 </head>
@@ -200,259 +347,325 @@
 <div class="crosshair tr"></div>
 <div class="crosshair bl"></div>
 <div class="crosshair br"></div>
+<div class="file-drop">drop a sound to speak it</div>
 
-<div class="coord">
-  <div>FRAME <b id="coord-frame">0000</b></div>
-  <div>FPS <b id="coord-fps">60</b></div>
-  <div>CH <b id="coord-ch">30</b> ACTIVE <b id="coord-active">0</b></div>
-  <div>TRI <b id="coord-tris">000</b> VERT <b id="coord-verts">000</b></div>
-  <div>ANCHOR <b id="coord-anchor">00/00</b></div>
+<!-- ═══ TOP: the name · the state · the read-outs ═══ -->
+<header id="top" class="chrome">
+  <a class="brand" href="https://github.com/styk-tv/wireface" target="_blank" rel="noopener" title="wireface on GitHub">
+    <span class="name">wireface</span><span class="ver">editor v013</span>
+  </a>
+  <span class="status" id="status"><span class="dot"></span><span id="status-text">idle</span></span>
+  <div class="stats" id="p-stats" data-panel="stats" data-edge="top" data-title="read-outs" data-closed>
+    <span>FPS <b id="coord-fps">60</b></span>
+    <span>FRAME <b id="coord-frame">0000</b></span>
+    <span>CH <b id="coord-ch">30</b> ACTIVE <b id="coord-active">00</b></span>
+    <span>TRI <b id="coord-tris">000</b> VERT <b id="coord-verts">000</b></span>
+    <span>ANCHOR <b id="coord-anchor">00/00</b></span>
+  </div>
+  <div class="top-end" id="top-end">
+    <button class="ico" id="btn-theme" aria-pressed="false" title="Light or dark (T)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none"/></svg>
+    </button>
+    <a class="ico" href="https://github.com/styk-tv/wireface" target="_blank" rel="noopener" aria-label="wireface on GitHub" title="wireface on GitHub">
+      <svg class="solid" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8a8 8 0 0 0 5.47 7.59c.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+    </a>
+  </div>
+</header>
+
+<!-- ═══ LEFT: personas · lip sync · track ═══ -->
+<nav class="rail chrome" id="rail-left" aria-label="panels on the left"></nav>
+<div class="dock" id="left">
+
+  <section class="panel grow" data-panel="personas" data-edge="left" data-title="personas">
+    <h3>personas <span class="num" id="persona-store">…</span>
+      <button class="hbtn" id="persona-export-all" disabled title="Download every persona as one file" aria-label="export all personas"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></button>
+      <span class="file-input">
+        <button class="hbtn" id="persona-import" type="button" title="Add personas from a file" aria-label="import personas"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V5M7 9l5-5 5 5M5 20h14"/></svg></button>
+        <input type="file" id="persona-file" accept="application/json,.json" multiple tabindex="-1" aria-hidden="true">
+      </span>
+    </h3>
+    <div class="row-in">
+      <input type="text" id="persona-name" placeholder="name this face" maxlength="40" spellcheck="false" autocomplete="off" aria-label="persona name">
+      <button id="persona-save" class="primary" disabled title="Save the face as it is now, under this name">save</button>
+    </div>
+    <div class="persona-list" id="persona-list"></div>
+    <div class="note" id="persona-msg" role="status"></div>
+  </section>
+
+  <section class="panel" data-panel="lip" data-edge="left" data-title="lip sync">
+    <h3>lip sync <span class="num" id="lip-read"></span></h3>
+    <div class="seg-row">
+      <button data-lip-method="classic" title="The loudness of the sound opens the jaw; the bands pick one viseme a frame">classic</button>
+      <button data-lip-method="blend" title="The loudest band opens the jaw; the visemes are mixed by each band's share. The library's default">blend</button>
+    </div>
+    <div class="ctl" title="How loud the sound must be before the lips move"><div class="ctl-name">gate</div><div class="ctl-bar" data-lip="gate"><div class="fill"></div></div><div class="ctl-val" data-lip-val="gate">0.012</div></div>
+    <div class="ctl" title="How much each reading of the spectrum leans on the one before"><div class="ctl-name">smoothing</div><div class="ctl-bar" data-lip="smoothing"><div class="fill"></div></div><div class="ctl-val" data-lip-val="smoothing">0.55</div></div>
+    <div class="sub-h" title="Each bar runs from 20 Hz to 20 kHz on a logarithmic scale, with lines at 100 Hz, 1 kHz and 10 kHz. Drag an edge, or type it. Click a band's name to mute it: it leaves the sound and the lips. Shift-click to hear it alone.">bands · click a name to mute</div>
+    <div class="band" data-band="low"><button class="bn" aria-pressed="false" title="Low: back vowels — O, U. Click to mute, shift-click to hear it alone"><span class="led"></span>low</button><div class="band-bar"><div class="seg"></div></div><input type="text" inputmode="numeric" aria-label="low band, from hertz"><span class="dash">–</span><input type="text" inputmode="numeric" aria-label="low band, to hertz"></div>
+    <div class="band" data-band="mid"><button class="bn" aria-pressed="false" title="Mid: open vowels — aa, E. Click to mute, shift-click to hear it alone"><span class="led"></span>mid</button><div class="band-bar"><div class="seg"></div></div><input type="text" inputmode="numeric" aria-label="mid band, from hertz"><span class="dash">–</span><input type="text" inputmode="numeric" aria-label="mid band, to hertz"></div>
+    <div class="band" data-band="high"><button class="bn" aria-pressed="false" title="High: front vowels — E, I. Click to mute, shift-click to hear it alone"><span class="led"></span>high</button><div class="band-bar"><div class="seg"></div></div><input type="text" inputmode="numeric" aria-label="high band, from hertz"><span class="dash">–</span><input type="text" inputmode="numeric" aria-label="high band, to hertz"></div>
+    <div class="band" data-band="sib"><button class="bn" aria-pressed="false" title="Sibilants — SS. Click to mute, shift-click to hear it alone"><span class="led"></span>sib</button><div class="band-bar"><div class="seg"></div></div><input type="text" inputmode="numeric" aria-label="sibilant band, from hertz"><span class="dash">–</span><input type="text" inputmode="numeric" aria-label="sibilant band, to hertz"></div>
+    <div class="band" data-band="air"><button class="bn" aria-pressed="false" title="Air — FF. Click to mute, shift-click to hear it alone"><span class="led"></span>air</button><div class="band-bar"><div class="seg"></div></div><input type="text" inputmode="numeric" aria-label="air band, from hertz"><span class="dash">–</span><input type="text" inputmode="numeric" aria-label="air band, to hertz"></div>
+    <div class="btn-row"><button id="lip-reset" style="grid-column: 1 / -1;" title="Put this method's gate, smoothing and bands back, and unmute every band">reset this method</button></div>
+  </section>
+
+  <section class="panel" data-panel="track" data-edge="left" data-title="track">
+    <h3>track <span class="num">channel recording</span></h3>
+    <div class="btn-row">
+      <button id="btn-record">● record</button>
+      <button id="btn-export" disabled>↓ export json</button>
+    </div>
+    <div class="btn-row">
+      <label class="btn file-input">↑ import json
+        <input type="file" id="json-file" accept="application/json,.json">
+      </label>
+      <button id="btn-clear">clear track</button>
+    </div>
+    <div class="file-name" id="track-info">no track recorded</div>
+  </section>
 </div>
 
-<div class="overlay">
+<!-- ═══ RIGHT: mesh · mouth · eyes · jaw · overlay · style · colours · moods ═══ -->
+<nav class="rail chrome" id="rail-right" aria-label="panels on the right"></nav>
+<div class="dock" id="right">
 
-  <header>
-    <div class="brand">
-      <div class="mark">WIREFACE</div>
-      <div class="sub">v011 · palette · jaw extend · iris</div>
+  <section class="panel" data-panel="mesh" data-edge="right" data-title="mesh">
+    <h3>mesh <span class="num">geo</span></h3>
+    <div class="ctl"><div class="ctl-name">cols</div><div class="ctl-bar" data-rcfg="meshCols"  data-min="5" data-max="21" data-step="2"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="meshCols">7</div></div>
+    <div class="ctl"><div class="ctl-name">rows</div><div class="ctl-bar" data-rcfg="meshRows"  data-min="7" data-max="25" data-step="2"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="meshRows">9</div></div>
+    <div class="ctl"><div class="ctl-name">react</div><div class="ctl-bar" data-rcfg="reactivity" data-min="0" data-max="0.6" data-step="0.02"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="reactivity">0.25</div></div>
+    <div class="ctl"><div class="ctl-name">spread</div><div class="ctl-bar" data-rcfg="spread" data-min="0.5" data-max="2.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="spread">1.00</div></div>
+    <div class="ctl"><div class="ctl-name">scale nose</div><div class="ctl-bar" data-rcfg="scaleNose" data-min="0.4" data-max="2.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="scaleNose">1.00</div></div>
+    <div class="ctl"><div class="ctl-name">scale eyes</div><div class="ctl-bar" data-rcfg="scaleEyes" data-min="0.4" data-max="2.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="scaleEyes">1.00</div></div>
+    <div class="ctl"><div class="ctl-name">scale mouth</div><div class="ctl-bar" data-rcfg="scaleMouth" data-min="0.4" data-max="2.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="scaleMouth">1.00</div></div>
+    <div class="chips">
+      <div class="chip on" data-toggle="meshVisible">show mesh</div>
+      <div class="chip" data-toggle="fragment" title="Fragment: clip the mesh to an oval">oval clip</div>
     </div>
-    <div class="meta">
-      <span>BLEND <b>Oculus·15</b></span>
-      <span>SHAPE <b>ARKit·15</b></span>
-      <span class="status" id="status"><span class="dot"></span><span id="status-text">idle</span></span>
-    </div>
-  </header>
+  </section>
 
-  <!-- LEFT: channels -->
-  <div id="left">
-    <div class="panel" style="flex: 1; display: flex; flex-direction: column; min-height: 0;">
-      <h3>channels <span class="num" id="ch-count">30</span></h3>
-      <div class="chan-list" id="chan-list"></div>
+  <section class="panel" data-panel="mouth" data-edge="right" data-title="mouth">
+    <h3>mouth <span class="num">shape</span></h3>
+    <div class="ctl"><div class="ctl-name">hole size</div><div class="ctl-bar" data-rcfg="mouthHoleSize" data-min="0.4" data-max="2.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="mouthHoleSize">1.00</div></div>
+    <div class="ctl" title="How far the lips travel, up and down, for the same sound"><div class="ctl-name">lip y-amp</div><div class="ctl-bar" data-rcfg="lipVertAmp" data-min="0.5" data-max="4.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="lipVertAmp">1.60</div></div>
+    <div class="ctl"><div class="ctl-name">lip close</div><div class="ctl-bar" data-rcfg="lipPressForce" data-min="0" data-max="3" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="lipPressForce">1.00</div></div>
+    <div class="ctl"><div class="ctl-name">mouth grow</div><div class="ctl-bar" data-rcfg="mouthGrow" data-min="0" data-max="1.5" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="mouthGrow">0.00</div></div>
+    <div class="sub-h" title="The shape of the lips, apart from what the sound does to them. The mouth line and the mesh both follow. Double-click a bar to put it back.">lip line</div>
+    <div class="ctl" title="Width of the mouth, corner to corner"><div class="ctl-name">width</div><div class="ctl-bar" data-rcfg="mouthWidth" data-min="0.5" data-max="1.8" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="mouthWidth">1.00</div></div>
+    <div class="ctl" title="How far the upper lip lifts as the mouth opens. At 0 it stays where it is."><div class="ctl-name">upper lift</div><div class="ctl-bar" data-rcfg="lipUpperAmp" data-min="0" data-max="3" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="lipUpperAmp">1.00</div></div>
+    <div class="ctl" title="How far the lower lip drops as the mouth opens"><div class="ctl-name">lower drop</div><div class="ctl-bar" data-rcfg="lipLowerAmp" data-min="0" data-max="3" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="lipLowerAmp">1.00</div></div>
+    <div class="ctl" title="Where each lip reaches its full height: low is a diamond, pointed at the middle; high is a box, full to the corners"><div class="ctl-name">fullness</div><div class="ctl-bar" data-rcfg="lipPeak" data-min="0.15" data-max="0.85" data-step="0.01"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="lipPeak">0.45</div></div>
+    <div class="ctl" title="How far the middle of each lip sits below its two high points. 0 is level; below 0 the middle rises above them"><div class="ctl-name">bow</div><div class="ctl-bar" data-rcfg="lipBow" data-min="-2" data-max="4" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="lipBow">1.00</div></div>
+    <div class="ctl" title="0: the lips are drawn through five points and meet in a point at the corners. 1: each lip is an arc of an ellipse, and an open mouth is an oval"><div class="ctl-name">round</div><div class="ctl-bar" data-rcfg="lipRound" data-min="0" data-max="1" data-step="0.02"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="lipRound">0.00</div></div>
+    <div class="chips">
+      <div class="chip on" data-toggle="mouthHole">mouth hole</div>
+      <div class="chip on" data-toggle="mouthAnchor">mouth anchor</div>
+    </div>
+  </section>
+
+  <section class="panel" data-panel="eyes" data-edge="right" data-title="eyes">
+    <h3>eyes <span class="num">shape</span></h3>
+    <div class="ctl"><div class="ctl-name">depth</div><div class="ctl-bar" data-rcfg="eyeDepth" data-min="0" data-max="5" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="eyeDepth">1.00</div></div>
+    <div class="ctl"><div class="ctl-name">hole size</div><div class="ctl-bar" data-rcfg="eyeHoleSize" data-min="0.4" data-max="2.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="eyeHoleSize">1.00</div></div>
+    <div class="chips">
+      <div class="chip" data-toggle="eyeHoles">eye holes</div>
+      <div class="chip" data-toggle="eyeAnchor">eye anchor</div>
+    </div>
+  </section>
+
+  <section class="panel" data-panel="jaw" data-edge="right" data-title="jaw">
+    <h3>jaw <span class="num">distort</span></h3>
+    <div class="ctl"><div class="ctl-name">jaw extend</div><div class="ctl-bar" data-rcfg="jawExtend" data-min="0" data-max="3" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="jawExtend">0.00</div></div>
+    <div class="ctl" title="Upper jaw forward"><div class="ctl-name">upper fwd</div><div class="ctl-bar" data-rcfg="upperJawProtrude" data-min="0" data-max="3" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="upperJawProtrude">0.00</div></div>
+    <div class="ctl" title="Lower jaw forward"><div class="ctl-name">lower fwd</div><div class="ctl-bar" data-rcfg="lowerJawProtrude" data-min="0" data-max="3" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="lowerJawProtrude">0.00</div></div>
+  </section>
+
+  <section class="panel" data-panel="overlay" data-edge="right" data-title="overlay lines">
+    <h3>overlay <span class="num">lines</span></h3>
+    <div class="chips top">
+      <div class="chip on" data-toggle="minimal" title="Minimal lines: the master switch">lines</div>
+      <div class="chip on" data-toggle="overlayTracksMesh" title="The lines move with the mesh">follow mesh</div>
+    </div>
+    <div class="ctl" title="Thickness of every line"><div class="ctl-name">all ━</div><div class="ctl-bar" data-rcfg="lineThickness" data-min="0.4" data-max="3.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="lineThickness">1.00</div></div>
+    <div class="sub-h">per feature · show · thickness</div>
+    <div class="ctl"><div class="chip on" data-toggle="minimalMouth">mouth</div><div class="ctl-bar" data-rcfg="mouthLineThickness" data-min="0.2" data-max="4" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="mouthLineThickness">1.00</div></div>
+    <div class="ctl"><div class="chip on" data-toggle="minimalEyes">eyes</div><div class="ctl-bar" data-rcfg="eyeLineThickness"   data-min="0.2" data-max="4" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="eyeLineThickness">1.00</div></div>
+    <div class="ctl"><div class="chip on" data-toggle="minimalNose">nose</div><div class="ctl-bar" data-rcfg="noseLineThickness"  data-min="0.2" data-max="4" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="noseLineThickness">1.00</div></div>
+    <div class="ctl"><div class="chip on" data-toggle="minimalBrows">brows</div><div class="ctl-bar" data-rcfg="browLineThickness" data-min="0.2" data-max="4" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="browLineThickness">1.00</div></div>
+  </section>
+
+  <section class="panel" data-panel="style" data-edge="right" data-title="style">
+    <h3>style <span class="num">render</span></h3>
+    <div class="seg-row">
+      <button data-mode="wire" class="on">wire</button>
+      <button data-mode="edges">edges</button>
+      <button data-mode="shaded">shaded</button>
+    </div>
+    <div class="chips">
+      <div class="chip" data-toggle="glow">glow</div>
+      <div class="chip" data-toggle="pupils">pupils</div>
+      <div class="chip on" data-toggle="flipFace">flip 180°</div>
+    </div>
+  </section>
+
+  <section class="panel" data-panel="colours" data-edge="right" data-title="colours">
+    <h3>colours <span class="num">style</span></h3>
+    <div class="swatches">
+      <label class="sw"><input type="color" id="color-base" value="#ffffff">base</label>
+      <label class="sw" title="The colour the mesh fades to with depth"><input type="color" id="color-fade" value="#000000">fade</label>
+      <label class="sw" title="Background"><input type="color" id="color-bg" value="#000000">bg</label>
+      <label class="sw" title="Lines, where a feature has no colour of its own"><input type="color" id="color-line" value="#ffffff">line</label>
+      <label class="sw"><input type="color" id="color-mouth" value="#ffffff">mouth</label>
+      <label class="sw"><input type="color" id="color-eye"   value="#ffffff">eyes</label>
+      <label class="sw"><input type="color" id="color-nose"  value="#ffffff">nose</label>
+      <label class="sw"><input type="color" id="color-brow"  value="#ffffff">brow</label>
+      <label class="sw"><input type="color" id="color-pupil" value="#ffffff">pupil</label>
+      <label class="sw"><input type="color" id="color-iris" value="#000000">iris</label>
+    </div>
+    <div class="ctl"><div class="ctl-name">depth fade</div><div class="ctl-bar" data-rcfg="depthFade" data-min="0" data-max="1" data-step="0.02"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="depthFade">0.00</div></div>
+    <div class="ctl"><div class="ctl-name">fade curve</div><div class="ctl-bar" data-rcfg="depthFadeCurve" data-min="0.3" data-max="3" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="depthFadeCurve">1.00</div></div>
+    <div class="ctl"><div class="ctl-name">iris size</div><div class="ctl-bar" data-rcfg="irisSize" data-min="1" data-max="4" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="irisSize">1.60</div></div>
+  </section>
+
+  <section class="panel" data-panel="moods" data-edge="right" data-title="moods">
+    <h3>moods <span class="num">07</span></h3>
+    <div class="mood-row">
+      <button data-mood="neutral" class="on">neutral</button>
+      <button data-mood="happy">happy</button>
+      <button data-mood="sad">sad</button>
+      <button data-mood="angry">angry</button>
+      <button data-mood="fear">fear</button>
+      <button data-mood="surprise">surpr</button>
+      <button data-mood="sleep">sleep</button>
+    </div>
+    <div class="ctl"><div class="ctl-name">mood time</div><div class="ctl-bar" data-rcfg="moodTransitionTime" data-min="0.05" data-max="5.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="moodTransitionTime">0.60</div></div>
+  </section>
+</div>
+
+<!-- ═══ BOTTOM: the channel strip · the player ═══ -->
+<div id="deck">
+
+  <section class="panel strip" data-panel="channels" data-edge="bottom" data-title="channels">
+    <h3>channels <span class="num" id="ch-read"></span></h3>
+    <div class="kgroups" id="chan-list"></div>
+  </section>
+
+  <div id="bar" class="chrome">
+    <div class="wave-row">
+      <span class="t" id="t-cur">00:00.00</span>
+      <div id="timeline" role="slider" tabindex="0" aria-label="place in the sound" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" title="Click or drag to move through the sound (← → 5 s)">
+        <canvas id="wave"></canvas>
+        <div id="hoverhead"><span></span></div>
+        <div id="playhead" style="left: 0%"></div>
+      </div>
+      <span class="t tot" id="t-tot">00:00.00</span>
+    </div>
+    <div class="ctl-row">
+      <div class="l">
+        <span class="file-input">
+          <button class="ico" id="btn-load" type="button" aria-label="load a sound" title="Load an .mp3 or .wav to speak — or drop one anywhere on the page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18V6h5l2 2.5h9V18zM12 16v-5M9.5 13l2.5-2.5 2.5 2.5"/></svg></button>
+          <input type="file" id="audio-file" accept="audio/*" tabindex="-1" aria-hidden="true">
+        </span>
+        <span id="audio-name">built-in test tone</span>
+      </div>
+      <div class="c">
+        <button class="ico" id="btn-stop" aria-label="back to the start" title="Back to the start (Home)"><svg class="solid" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6V5zm14 0L8.5 12 20 19V5z"/></svg></button>
+        <button class="ico" id="btn-play" aria-pressed="false" aria-label="play or pause" title="Play or pause (Space)">
+          <svg class="solid i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+          <svg class="solid i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6V5zm8 0h4v14h-4V5z"/></svg>
+        </button>
+        <button class="ico on" id="btn-loop" data-toggle="loopAudio" aria-label="loop" title="Start again at the end"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3l3 3-3 3M4 11V9a3 3 0 0 1 3-3h13M7 21l-3-3 3-3M20 13v2a3 3 0 0 1-3 3H4"/></svg></button>
+        <button class="ico" id="btn-mute" aria-pressed="false" aria-label="sound on or off" title="Sound on or off — the lips keep moving (M)">
+          <svg class="i-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6l-5 4zM17 9a4 4 0 0 1 0 6"/></svg>
+          <svg class="i-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6l-5 4zM17 9l5 6M22 9l-5 6"/></svg>
+        </button>
+      </div>
+      <div class="r">
+        <button class="txt on" data-view="front" title="Front view">front</button>
+        <button class="txt" data-view="three-q" title="Three-quarter view">3/4</button>
+        <button class="txt" data-view="profile" title="Side view">side</button>
+        <button class="txt" data-view="orbit" title="Turn slowly around the face">orbit</button>
+        <span class="sep"></span>
+        <span id="bar-end" style="display: contents"></span>
+        <button class="ico on" id="btn-controls" aria-pressed="true" aria-label="controls" title="Show or hide every control (L)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4v6M9 14v6"/></svg></button>
+        <button class="ico" id="btn-full" aria-pressed="false" aria-label="full screen" title="Full screen (F)">
+          <svg class="i-enter" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>
+          <svg class="i-exit" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/></svg>
+        </button>
+      </div>
     </div>
   </div>
-
-  <!-- RIGHT: controls -->
-  <div id="right">
-    <div class="panel">
-      <h3>audio source <span class="num">01</span></h3>
-      <div class="btn-row full" style="margin-bottom: 6px;">
-        <label class="btn file-input">
-          load .mp3 / .wav
-          <input type="file" id="audio-file" accept="audio/*">
-        </label>
-      </div>
-      <div class="file-name" id="audio-name">no file loaded — using built-in test tone</div>
-      <div class="toggle-row">
-        <span>loop audio</span>
-        <div class="toggle on" data-toggle="loopAudio"></div>
-      </div>
-    </div>
-
-    <div class="panel">
-      <h3>moods <span class="num">07</span></h3>
-      <div class="mood-row">
-        <button data-mood="neutral" class="on">neutral</button>
-        <button data-mood="happy">happy</button>
-        <button data-mood="sad">sad</button>
-        <button data-mood="angry">angry</button>
-        <button data-mood="fear">fear</button>
-        <button data-mood="surprise">surpr</button>
-        <button data-mood="sleep">sleep</button>
-      </div>
-    </div>
-
-    <div class="panel">
-      <h3>view <span class="num">04</span></h3>
-      <div class="btn-row">
-        <button data-view="front">front</button>
-        <button data-view="three-q">3/4</button>
-        <button data-view="profile">profile</button>
-        <button data-view="orbit">orbit</button>
-      </div>
-    </div>
-
-    <!-- ─── MESH ─────────────────────────────────────────────── -->
-    <div class="panel">
-      <h3>mesh <span class="num">geo</span></h3>
-      <div class="ctl"><div class="ctl-name">cols</div><div class="ctl-bar" data-rcfg="meshCols"  data-min="5" data-max="21" data-step="2"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="meshCols">7</div></div>
-      <div class="ctl"><div class="ctl-name">rows</div><div class="ctl-bar" data-rcfg="meshRows"  data-min="7" data-max="25" data-step="2"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="meshRows">9</div></div>
-      <div class="ctl"><div class="ctl-name">react</div><div class="ctl-bar" data-rcfg="reactivity" data-min="0" data-max="0.6" data-step="0.02"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="reactivity">0.25</div></div>
-      <div class="ctl"><div class="ctl-name">spread</div><div class="ctl-bar" data-rcfg="spread" data-min="0.5" data-max="2.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="spread">1.00</div></div>
-      <div class="ctl"><div class="ctl-name">scale nose</div><div class="ctl-bar" data-rcfg="scaleNose" data-min="0.4" data-max="2.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="scaleNose">1.00</div></div>
-      <div class="ctl"><div class="ctl-name">scale eyes</div><div class="ctl-bar" data-rcfg="scaleEyes" data-min="0.4" data-max="2.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="scaleEyes">1.00</div></div>
-      <div class="ctl"><div class="ctl-name">scale mouth</div><div class="ctl-bar" data-rcfg="scaleMouth" data-min="0.4" data-max="2.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="scaleMouth">1.00</div></div>
-      <div class="toggle-row"><span>show mesh</span><div class="toggle on" data-toggle="meshVisible"></div></div>
-      <div class="toggle-row"><span>fragment (oval clip)</span><div class="toggle" data-toggle="fragment"></div></div>
-    </div>
-
-    <!-- ─── MOUTH ────────────────────────────────────────────── -->
-    <div class="panel">
-      <h3>mouth <span class="num">shape</span></h3>
-      <div class="ctl"><div class="ctl-name">hole size</div><div class="ctl-bar" data-rcfg="mouthHoleSize" data-min="0.4" data-max="2.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="mouthHoleSize">1.00</div></div>
-      <div class="ctl"><div class="ctl-name">lip y-amp</div><div class="ctl-bar" data-rcfg="lipVertAmp" data-min="0.5" data-max="4.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="lipVertAmp">1.60</div></div>
-      <div class="ctl"><div class="ctl-name">lip close</div><div class="ctl-bar" data-rcfg="lipPressForce" data-min="0" data-max="3" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="lipPressForce">1.00</div></div>
-      <div class="ctl"><div class="ctl-name">mouth grow</div><div class="ctl-bar" data-rcfg="mouthGrow" data-min="0" data-max="1.5" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="mouthGrow">0.00</div></div>
-      <div class="toggle-row"><span>mouth hole</span><div class="toggle on" data-toggle="mouthHole"></div></div>
-      <div class="toggle-row"><span>mouth anchor</span><div class="toggle on" data-toggle="mouthAnchor"></div></div>
-    </div>
-
-    <!-- ─── EYES ─────────────────────────────────────────────── -->
-    <div class="panel">
-      <h3>eyes <span class="num">shape</span></h3>
-      <div class="ctl"><div class="ctl-name">depth</div><div class="ctl-bar" data-rcfg="eyeDepth" data-min="0" data-max="5" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="eyeDepth">1.00</div></div>
-      <div class="ctl"><div class="ctl-name">hole size</div><div class="ctl-bar" data-rcfg="eyeHoleSize" data-min="0.4" data-max="2.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="eyeHoleSize">1.00</div></div>
-      <div class="toggle-row"><span>eye holes</span><div class="toggle" data-toggle="eyeHoles"></div></div>
-      <div class="toggle-row"><span>eye anchor</span><div class="toggle" data-toggle="eyeAnchor"></div></div>
-    </div>
-
-    <!-- ─── JAW DISTORTION ───────────────────────────────────── -->
-    <div class="panel">
-      <h3>jaw <span class="num">distort</span></h3>
-      <div class="ctl"><div class="ctl-name">jaw extend</div><div class="ctl-bar" data-rcfg="jawExtend" data-min="0" data-max="3" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="jawExtend">0.00</div></div>
-      <div class="ctl"><div class="ctl-name">upper jaw fwd</div><div class="ctl-bar" data-rcfg="upperJawProtrude" data-min="0" data-max="3" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="upperJawProtrude">0.00</div></div>
-      <div class="ctl"><div class="ctl-name">lower jaw fwd</div><div class="ctl-bar" data-rcfg="lowerJawProtrude" data-min="0" data-max="3" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="lowerJawProtrude">0.00</div></div>
-    </div>
-
-    <!-- ─── OVERLAY (minimal-line) ───────────────────────────── -->
-    <div class="panel">
-      <h3>overlay <span class="num">lines</span></h3>
-      <div class="toggle-row"><span>minimal (master)</span><div class="toggle on" data-toggle="minimal"></div></div>
-      <div class="toggle-row"><span>overlay → mesh</span><div class="toggle on" data-toggle="overlayTracksMesh"></div></div>
-      <div class="ctl"><div class="ctl-name">global ━</div><div class="ctl-bar" data-rcfg="lineThickness" data-min="0.4" data-max="3.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="lineThickness">1.00</div></div>
-      <div class="label" style="font-size:9px;letter-spacing:0.18em;text-transform:uppercase;color:var(--dim);margin-top:10px;margin-bottom:4px;">per-feature</div>
-      <div class="toggle-row"><span>show mouth</span><div class="toggle on" data-toggle="minimalMouth"></div></div>
-      <div class="ctl"><div class="ctl-name">mouth ━</div><div class="ctl-bar" data-rcfg="mouthLineThickness" data-min="0.2" data-max="4" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="mouthLineThickness">1.00</div></div>
-      <div class="toggle-row"><span>show eyes</span><div class="toggle on" data-toggle="minimalEyes"></div></div>
-      <div class="ctl"><div class="ctl-name">eyes ━</div><div class="ctl-bar" data-rcfg="eyeLineThickness"   data-min="0.2" data-max="4" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="eyeLineThickness">1.00</div></div>
-      <div class="toggle-row"><span>show nose</span><div class="toggle on" data-toggle="minimalNose"></div></div>
-      <div class="ctl"><div class="ctl-name">nose ━</div><div class="ctl-bar" data-rcfg="noseLineThickness"  data-min="0.2" data-max="4" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="noseLineThickness">1.00</div></div>
-      <div class="toggle-row"><span>show brows</span><div class="toggle on" data-toggle="minimalBrows"></div></div>
-      <div class="ctl"><div class="ctl-name">brows ━</div><div class="ctl-bar" data-rcfg="browLineThickness" data-min="0.2" data-max="4" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="browLineThickness">1.00</div></div>
-    </div>
-
-    <!-- ─── STYLE ────────────────────────────────────────────── -->
-    <div class="panel">
-      <h3>style <span class="num">render</span></h3>
-      <div class="seg-row">
-        <button data-mode="wire" class="on">wire</button>
-        <button data-mode="edges">edges</button>
-        <button data-mode="shaded">shaded</button>
-      </div>
-      <div class="toggle-row"><span>glow / highlights</span><div class="toggle" data-toggle="glow"></div></div>
-      <div class="toggle-row"><span>pupils</span><div class="toggle" data-toggle="pupils"></div></div>
-      <div class="toggle-row"><span>flip face 180°</span><div class="toggle on" data-toggle="flipFace"></div></div>
-    </div>
-
-    <!-- ─── COLOURS ──────────────────────────────────────────── -->
-    <div class="panel">
-      <h3>colours <span class="num">style</span></h3>
-      <div class="color-row"><div class="ctl-name">base</div><input type="color" id="color-base" value="#ffffff"><div class="ctl-val" id="color-base-val">FFF</div></div>
-      <div class="color-row"><div class="ctl-name">depth fade</div><input type="color" id="color-fade" value="#000000"><div class="ctl-val" id="color-fade-val">000</div></div>
-      <div class="color-row"><div class="ctl-name">background</div><input type="color" id="color-bg" value="#000000"><div class="ctl-val" id="color-bg-val">000</div></div>
-      <div class="ctl"><div class="ctl-name">fade ░░</div><div class="ctl-bar" data-rcfg="depthFade" data-min="0" data-max="1" data-step="0.02"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="depthFade">0.00</div></div>
-      <div class="ctl"><div class="ctl-name">fade curve</div><div class="ctl-bar" data-rcfg="depthFadeCurve" data-min="0.3" data-max="3" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="depthFadeCurve">1.00</div></div>
-      <div class="color-row"><div class="ctl-name">line (default)</div><input type="color" id="color-line" value="#ffffff"><div class="ctl-val" id="color-line-val">FFF</div></div>
-      <div class="color-row"><div class="ctl-name">mouth</div><input type="color" id="color-mouth" value="#ffffff"><div class="ctl-val" id="color-mouth-val">FFF</div></div>
-      <div class="color-row"><div class="ctl-name">eyes</div><input type="color" id="color-eye"   value="#ffffff"><div class="ctl-val" id="color-eye-val">FFF</div></div>
-      <div class="color-row"><div class="ctl-name">nose</div><input type="color" id="color-nose"  value="#ffffff"><div class="ctl-val" id="color-nose-val">FFF</div></div>
-      <div class="color-row"><div class="ctl-name">brow</div><input type="color" id="color-brow"  value="#ffffff"><div class="ctl-val" id="color-brow-val">FFF</div></div>
-      <div class="color-row"><div class="ctl-name">pupil</div><input type="color" id="color-pupil" value="#ffffff"><div class="ctl-val" id="color-pupil-val">FFF</div></div>
-      <div class="color-row"><div class="ctl-name">iris</div><input type="color" id="color-iris" value="#000000"><div class="ctl-val" id="color-iris-val">000</div></div>
-      <div class="ctl"><div class="ctl-name">iris size</div><div class="ctl-bar" data-rcfg="irisSize" data-min="1" data-max="4" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="irisSize">1.60</div></div>
-    </div>
-
-    <!-- ─── MOOD ─────────────────────────────────────────────── -->
-    <div class="panel">
-      <h3>mood <span class="num">crossfade</span></h3>
-      <div class="ctl"><div class="ctl-name">mood time</div><div class="ctl-bar" data-rcfg="moodTransitionTime" data-min="0.05" data-max="5.0" data-step="0.05"><div class="fill"></div></div><div class="ctl-val" data-rcfg-val="moodTransitionTime">0.60</div></div>
-    </div>
-
-    <div class="panel">
-      <h3>session <span class="num">i/o</span></h3>
-      <div class="btn-row" style="margin-bottom: 6px;">
-        <button id="btn-record">● record</button>
-        <button id="btn-export" disabled>↓ export json</button>
-      </div>
-      <div class="btn-row">
-        <label class="btn file-input">
-          ↑ import json
-          <input type="file" id="json-file" accept="application/json,.json">
-        </label>
-        <button id="btn-clear">clear track</button>
-      </div>
-      <div class="file-name" id="track-info">no track recorded</div>
-
-      <div class="label" style="font-size:9px;letter-spacing:0.18em;text-transform:uppercase;color:var(--dim);margin-top:14px;margin-bottom:4px;">presets</div>
-      <div class="btn-row" style="margin-bottom: 4px;">
-        <button id="btn-preset-save">+ save preset</button>
-        <button id="btn-preset-export-all" disabled>↓ export all</button>
-      </div>
-      <div class="btn-row full" style="margin-bottom: 4px;">
-        <label class="btn file-input">
-          ↑ import preset(s)
-          <input type="file" id="preset-file" accept="application/json,.json">
-        </label>
-      </div>
-      <div class="preset-list" id="preset-list"></div>
-    </div>
-  </div>
-
-  <!-- BOTTOM: transport -->
-  <div id="bottom">
-    <div class="transport">
-      <button id="btn-play">▶ play</button>
-      <button id="btn-stop">■ stop</button>
-    </div>
-    <div id="timeline">
-      <div class="ticks"></div>
-      <div class="progress" id="progress"></div>
-      <div class="head" id="playhead" style="left: 0%"></div>
-    </div>
-    <div class="time-readout"><span id="t-cur">00:00.00</span><span class="dim"> / <span id="t-tot">00:00.00</span></span></div>
-  </div>
-
 </div>
 
 <script>
-/* Try CDNs in sequence so a temporary outage doesn't kill the app.
-   Pinned to babylonjs@9 — bumped from 8.20 alongside the v1.0 release of
-   the wireface library (which itself targets Babylon v9 features incl. GlowLayer). */
+/* A page that embeds the editor can give it one file of its own, named in
+   the address: editor.html?host=editor.host.js (a file beside this page:
+   letters, digits, dots and dashes, ending in .js). It runs before the editor
+   starts and may set
+
+     window.WIREFACE_EDITOR_HOST = {
+       babylon: 'babylon.js',          // a copy of Babylon.js to load before the CDNs
+       store:   { … },                 // where personas are kept, in place of this browser's storage:
+                                       //   list() read(key) write(key, doc) remove(key)
+                                       //   writePic(key, blob) pic(key) movePic(from, to), all async;
+                                       //   and, to remember that the bundled faces were added, flag(name[, on])
+       bundled: { base: 'presets/', faces: ['asset-ydr7de', …], open: 'asset-ydr7de' },
+                                       // the faces put in the list on first open, and the one on the stage at the start
+     };
+
+   Without it the page is as it always was. Babylon.js that is already on the
+   page is used as it is; otherwise the CDNs are tried in turn, so a temporary
+   outage doesn't kill the app. Pinned to babylonjs@9. */
 (function loadBabylon() {
+  const hostFile = new URLSearchParams(location.search).get('host');
+  if (hostFile && /^[\w.-]+\.js$/.test(hostFile)) {
+    const h = document.createElement('script');
+    h.src = hostFile;
+    h.onload = h.onerror = start;
+    document.head.appendChild(h);
+  } else start();
+
+  function start() {
+  const host = window.WIREFACE_EDITOR_HOST || {};
   const sources = [
     'https://cdn.jsdelivr.net/npm/babylonjs@9/babylon.js',
     'https://unpkg.com/babylonjs@9/babylon.js',
     'https://cdnjs.cloudflare.com/ajax/libs/babylonjs/9.5.0/babylon.min.js',
   ];
+  if (typeof host.babylon === 'string' && host.babylon) sources.unshift(host.babylon);
+  if (window.BABYLON && window.BABYLON.Engine) { boot(); return; }
   let i = 0;
   function tryNext() {
     if (i >= sources.length) {
       document.body.insertAdjacentHTML('afterbegin',
         '<div style="position:fixed;inset:0;display:grid;place-items:center;background:#000;color:#f4f4f0;font-family:monospace;z-index:99999;padding:24px;text-align:center;">' +
         '<div><div style="color:#f5e663;letter-spacing:.2em;margin-bottom:12px">⚠ BABYLON.JS FAILED TO LOAD</div>' +
-        '<div style="font-size:11px;color:#888">All CDNs unreachable. Check your network/firewall.</div></div></div>');
+        '<div style="font-size:11px;color:#888">No copy could be reached. Check your network/firewall.</div></div></div>');
       return;
     }
     const s = document.createElement('script');
     s.src = sources[i++];
     s.onload = () => {
-      if (typeof window.BABYLON !== 'undefined' && window.BABYLON.Engine) {
-        try {
-          bootWireface();
-        } catch (err) {
-          console.error('WIREFACE boot error:', err);
-          console.error(err.stack);
-          document.body.insertAdjacentHTML('afterbegin',
-            '<div style="position:fixed;top:0;left:0;right:0;background:#300;color:#faa;font-family:monospace;font-size:11px;padding:10px 14px;z-index:99999;border-bottom:1px solid #600;">' +
-            '<b>BOOT ERROR:</b> ' + (err.message || err) + ' &nbsp;·&nbsp; <span style="color:#888">see console for stack</span></div>');
-        }
-      } else {
-        tryNext();
-      }
+      if (typeof window.BABYLON !== 'undefined' && window.BABYLON.Engine) boot();
+      else tryNext();
     };
     s.onerror = tryNext;
     document.head.appendChild(s);
   }
   tryNext();
+  }
+
+  function boot() {
+    try {
+      bootWireface();
+    } catch (err) {
+      console.error('WIREFACE boot error:', err);
+      console.error(err.stack);
+      document.body.insertAdjacentHTML('afterbegin',
+        '<div style="position:fixed;top:0;left:0;right:0;background:#300;color:#faa;font-family:monospace;font-size:11px;padding:10px 14px;z-index:99999;border-bottom:1px solid #600;">' +
+        '<b>BOOT ERROR:</b> ' + (err.message || err) + ' &nbsp;·&nbsp; <span style="color:#888">see console for stack</span></div>');
+    }
+  }
 })();
 
 function bootWireface() {
@@ -520,8 +733,9 @@ const state = {};
 const stateTarget = {};   // smoothed-toward target
 CHANNEL_NAMES.forEach(n => { state[n] = CHANNELS[n].def; stateTarget[n] = CHANNELS[n].def; });
 
-/* manual overrides (when user drags a slider, lock value) */
+/* manual overrides (a value set by hand on a channel knob is held) */
 const manualLock = {};
+const manualValue = {};
 
 /* ─── 2. VISEME → MOUTH-PARAM PRESETS ────────────────────────────────────
    Each viseme defines (open, width, round, smile, lipPress, jaw) deltas
@@ -675,6 +889,13 @@ const renderConfig = {
   mouthColor: null, eyeColor: null, noseColor: null,
   minimalMouth: true, minimalEyes: true, minimalNose: true, minimalBrows: true,
   mouthLineThickness: 1.0, eyeLineThickness: 1.0, noseLineThickness: 1.0, browLineThickness: 1.0,
+  // v013 — the shape of the lips, apart from what the sound does to them
+  mouthWidth: 1.0,          // width, corner to corner [0.5, 1.8]
+  lipUpperAmp: 1.0,         // how far the upper lip lifts as the mouth opens [0, 3]
+  lipLowerAmp: 1.0,         // how far the lower lip drops [0, 3]
+  lipPeak: 0.45,            // where a lip reaches its full height: 0 the middle, 1 the corner [0.15, 0.85]
+  lipBow: 1.0,              // depth of the dip in the middle of each lip [-2, 4]
+  lipRound: 0.0,            // 0 = drawn through five points, corners pointed; 1 = an arc of an ellipse [0, 1]
 };
 
 /* per-channel gain knobs — multiplier applied to each channel value when
@@ -786,11 +1007,21 @@ function warpToFace(u, v) {
 const mouthCenterUV = warpToFace(0.50, 0.69);
 const mouthBaseHW = 0.27;
 
+/* The shape of the lips at rest: what the six lip-shape keys of renderConfig
+   are when nothing has been turned. The mesh's anchor ring measures from the
+   lips in this shape, so turning one of them moves the mesh with the line. */
+const LIP_SHAPE_REST = { mouthWidth: 1, lipUpperAmp: 1, lipLowerAmp: 1, lipPeak: 0.45, lipBow: 1, lipRound: 0 };
+
 /* compute precise lip target position for a vertex at normalized horizontal
-   position xRel ∈ [-1, +1] (corner-to-corner), upper or lower lip. */
-function lipTarget(xRel, isUpper, p) {
+   position xRel ∈ [-1, +1] (corner-to-corner), upper or lower lip.
+   `shape` holds the six lip-shape keys (renderConfig when left out); `flat`
+   leaves the rounding out, for the line, which is rounded along its length
+   in roundLipPath(). At LIP_SHAPE_REST every number is the one this function
+   gave before the keys existed. */
+function lipTarget(xRel, isUpper, p, shape, flat) {
+  const s = shape || renderConfig;
   const cx = mouthCenterUV.x, cy = mouthCenterUV.y, cz = mouthCenterUV.z;
-  const hw = mouthBaseHW * (1 + p.width * 0.40) * (1 - p.round * 0.40);
+  const hw = mouthBaseHW * s.mouthWidth * (1 + p.width * 0.40) * (1 - p.round * 0.40);
 
   const vAmp = renderConfig.lipVertAmp;        // global vertical motion scale
   const closeF = renderConfig.lipPressForce;   // PP/MM/FF closing pressure scale
@@ -807,25 +1038,31 @@ function lipTarget(xRel, isUpper, p) {
   // closure both upper and lower beziers converge near the centerline.
   const upperDip = 0.007 * (1 - p.lipPress * 0.55);
   const lowerDip = 0.022 * (1 - p.lipPress * 0.55);
+  // lipBow scales the whole dip, from each lip's two high points down to its
+  // middle: 1 is the dip as drawn, 0 is level, below 0 the middle turns outward.
+  // Written as an offset from the dip at rest, so that at 1 nothing is added.
+  const bowOff = 1 - s.lipBow;
+  // where each lip reaches its full height (0.45 above and 0.50 below, at rest)
+  const pk = s.lipPeak, pkLow = Math.min(0.9, pk + 0.05);
   if (isUpper) {
     // upperY is below baseline by `compress` (upper lip pushed down when pressed)
-    const upperY = cy + sep / 2 - compress + smileLift * 0.4;
+    const upperY = cy + (sep / 2) * s.lipUpperAmp - compress + smileLift * 0.4;
     cp = [
       [-1.00, cy + smileLift,    -roundFwd * 0.5],
-      [-0.45, upperY + 0.012,     0.012],
-      [ 0.00, upperY - upperDip,  0.018 + roundFwd],
-      [ 0.45, upperY + 0.012,     0.012],
+      [-pk,   upperY + 0.012,     0.012],
+      [ 0.00, upperY - upperDip + (0.012 + upperDip) * bowOff, 0.018 + roundFwd],
+      [ pk,   upperY + 0.012,     0.012],
       [ 1.00, cy + smileLift,    -roundFwd * 0.5],
     ];
   } else {
     // lowerY is above baseline by `compress` (lower lip pushed up when pressed)
-    const lowerY = cy - sep / 2 + compress - jawDrop;
+    const lowerY = cy - (sep / 2) * s.lipLowerAmp + compress - jawDrop * s.lipLowerAmp;
     cp = [
-      [-1.00, cy + smileLift,        -roundFwd * 0.5],
-      [-0.50, lowerY - 0.005,         0.014],
-      [ 0.00, lowerY - lowerDip,      0.022 + roundFwd * 1.1],
-      [ 0.50, lowerY - 0.005,         0.014],
-      [ 1.00, cy + smileLift,        -roundFwd * 0.5],
+      [-1.00,  cy + smileLift,        -roundFwd * 0.5],
+      [-pkLow, lowerY - 0.005,         0.014],
+      [ 0.00,  lowerY - lowerDip + (lowerDip - 0.005) * bowOff, 0.022 + roundFwd * 1.1],
+      [ pkLow, lowerY - 0.005,         0.014],
+      [ 1.00,  cy + smileLift,        -roundFwd * 0.5],
     ];
   }
   // piecewise-linear interp between control points
@@ -834,9 +1071,36 @@ function lipTarget(xRel, isUpper, p) {
   while (i < cp.length - 1 && xRel > cp[i + 1][0]) i++;
   i = Math.min(i, cp.length - 2);
   const t = (xRel - cp[i][0]) / (cp[i + 1][0] - cp[i][0]);
-  const yT = cp[i][1] * (1 - t) + cp[i + 1][1] * t;
+  let yT = cp[i][1] * (1 - t) + cp[i + 1][1] * t;
   const zO = cp[i][2] * (1 - t) + cp[i + 1][2] * t;
+  // rounding: toward the arc of an ellipse through the two corners and the middle
+  const r = flat ? 0 : s.lipRound;
+  if (r > 0) {
+    const yC = cy + smileLift;
+    const yE = yC + (cp[2][1] - yC) * Math.sqrt(Math.max(0, 1 - xRel * xRel));
+    yT += (yE - yT) * r;
+  }
   return V(cx + xRel * hw, yT, cz + zO);
+}
+
+/* a lip line drawn through its five points, moved toward the arc of an
+   ellipse through its two corners and its middle (r: 0 none, 1 all the way).
+   Each point goes toward the point of the arc with the same place along the
+   line, so the line stays one stroke whatever its shape; on the arc the
+   points are closer together toward the corners, where it turns fastest.
+   Same number of points out as in. */
+function roundLipPath(path, r) {
+  const n = path.length, a = path[0], b = path[n - 1], mid = path[n >> 1];
+  const cx = (a.x + b.x) / 2, hw = (b.x - a.x) / 2;
+  if (!(hw > 1e-6)) return path;
+  const yC = (a.y + b.y) / 2, h = mid.y - yC;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const th = Math.PI * i / (n - 1), q = path[i];
+    const xE = cx - hw * Math.cos(th), yE = yC + h * Math.sin(th);
+    out.push(V(q.x + (xE - q.x) * r, q.y + (yE - q.y) * r, q.z));
+  }
+  return out;
 }
 
 /* ─── 4b. blendshape definitions (in uv space) ──────────────────────────
@@ -1055,7 +1319,7 @@ function identifyAnchorRings() {
       else weight = (4 - d2) / 3;        // ramp down 1..0 outside
       weight = Math.max(0, Math.min(1, weight));
       mouthRingVerts.push({ idx: i, isUpper, xRel, weight,
-                            baselineTarget: lipTarget(xRel, isUpper, NEUTRAL_MOUTH) });
+                            baselineTarget: lipTarget(xRel, isUpper, NEUTRAL_MOUTH, LIP_SHAPE_REST) });
     }
   }
 
@@ -1677,10 +1941,13 @@ function mouthLipPaths() {
   const p = computeMouthParams();
   // 5 sample points across the lip (corners + 2 peaks + center), then
   // smooth them into a Catmull-Rom curve.
-  const upperXR = [-1.0, -0.45, 0.0, 0.45, 1.0];
-  const lowerXR = [-1.0, -0.5,  0.0, 0.5,  1.0];
-  const upper = smoothPath(upperXR.map(x => lipTarget(x, true,  p)), 18);
-  const lower = smoothPath(lowerXR.map(x => lipTarget(x, false, p)), 18);
+  const pk = renderConfig.lipPeak, pkLow = Math.min(0.9, pk + 0.05);
+  const upperXR = [-1.0, -pk,    0.0, pk,    1.0];
+  const lowerXR = [-1.0, -pkLow, 0.0, pkLow, 1.0];
+  let upper = smoothPath(upperXR.map(x => lipTarget(x, true,  p, null, true)), 18);
+  let lower = smoothPath(lowerXR.map(x => lipTarget(x, false, p, null, true)), 18);
+  const r = renderConfig.lipRound;
+  if (r > 0) { upper = roundLipPath(upper, r); lower = roundLipPath(lower, r); }
   return { upper, lower };
 }
 
@@ -1852,29 +2119,84 @@ const SMOOTH = {
 
 function smoothChannels(dt) {
   for (const ch of CHANNEL_NAMES) {
-    if (manualLock[ch]) { state[ch] = stateTarget[ch]; continue; }
+    // a value set by hand holds against whatever else is writing the channel
+    // this frame (the lip analysis, the mood blend, a track)
+    if (manualLock[ch]) { state[ch] = stateTarget[ch] = (ch in manualValue ? manualValue[ch] : stateTarget[ch]); continue; }
+    let target = stateTarget[ch];
+    // the mood's jaw under the speech: speech opens what the mood left closed
+    if (ch === 'jawOpen' && moodJaw > 0) target = moodJaw + target * (1 - moodJaw);
     const k = SMOOTH[ch] || SMOOTH.default;
     const a = 1 - Math.exp(-k * dt * 30);
-    state[ch] = state[ch] + (stateTarget[ch] - state[ch]) * a;
+    state[ch] = state[ch] + (target - state[ch]) * a;
   }
 }
 
 /* ─── 6. AUDIO + LIVE LIP-SYNC ──────────────────────────────────────────
    Web Audio AnalyserNode → frequency bins → estimated visemes.
 
-   Approach (lightweight formant heuristics):
-     - low-freq energy   (200-700 Hz)  → O / U / aa  (open back vowels)
-     - mid-freq energy   (700-2000 Hz) → aa / E
-     - hi-mid energy     (2000-4500)   → E / I (front vowels)
-     - high energy       (4500-9000)   → SS, FF, CH (sibilants/fricatives)
-     - overall amplitude → jawOpen + viseme intensity
-     - silence floor     → viseme_sil
-*/
+   Five band energies are read from the spectrum each frame and turned into
+   viseme weights by one of two methods:
+
+     classic — the loudness of the waveform opens the jaw and gates speech;
+               the bands then pick ONE viseme per frame (a branch tree).
+     blend   — the loudest band opens the jaw and gates speech; the visemes
+               are MIXED in proportion to each band's share of the energy.
+               This is the method wireface.js uses by default.
+
+   Each method keeps its own gate, analyser smoothing and band edges. The
+   settings object has the shape the library's getLipSync() returns, so a
+   persona saved here carries them into the library unchanged. */
+
+const LIP_BANDS = ['low', 'mid', 'high', 'sib', 'air'];
+const LIP_DEFAULTS = {
+  method: 'classic',
+  blend:   { gate: 0.08,  smoothing: 0.4,  bands: { low: [200, 700], mid: [700, 2000], high: [2000, 4000], sib: [4000, 8000], air: [1500, 5000] } },
+  classic: { gate: 0.012, smoothing: 0.55, bands: { low: [80, 700],  mid: [700, 1800], high: [1800, 3500], sib: [4000, 9000], air: [9000, 15000] } },
+};
+const lipSync = JSON.parse(JSON.stringify(LIP_DEFAULTS));
+const lipBandLevel = { low: 0, mid: 0, high: 0, sib: 0, air: 0 };   // this frame's band energies, for the panel's LEDs
+
+/* setLipSync({ method }) switches; { gate, smoothing, bands } at the top
+   level address the current method; { blend: {…}, classic: {…} } address
+   one by name. Anything left out is kept, anything out of range is clamped,
+   a band whose low edge is not under its high edge is ignored. */
+function setLipSync(p) {
+  if (!p || typeof p !== 'object') return;
+  const num = (v, lo, hi, keep) => (typeof v === 'number' && isFinite(v) ? Math.max(lo, Math.min(hi, v)) : keep);
+  const apply = (m, s) => {
+    if (!s || typeof s !== 'object') return;
+    const t = lipSync[m];
+    if ('gate' in s) t.gate = num(s.gate, 0, 1, t.gate);
+    if ('smoothing' in s) t.smoothing = num(s.smoothing, 0, 0.95, t.smoothing);
+    if (s.bands && typeof s.bands === 'object') {
+      for (const b of LIP_BANDS) {
+        const r = s.bands[b];
+        if (!Array.isArray(r)) continue;
+        const lo = num(r[0], 20, 20000, t.bands[b][0]), hi = num(r[1], 20, 20000, t.bands[b][1]);
+        if (lo < hi) t.bands[b] = [lo, hi];
+      }
+    }
+  };
+  if (p.method === 'blend' || p.method === 'classic') lipSync.method = p.method;
+  apply('blend', p.blend);
+  apply('classic', p.classic);
+  apply(lipSync.method, p);
+  if (analyser) analyser.smoothingTimeConstant = lipSync[lipSync.method].smoothing;
+  reshowPlace();
+  // a muted band is cut at its own edges: move them, or change method, and the cut moves
+  if (LIP_BANDS.some(b => bandMute[b])) retuneBandChain();
+  refreshLipUI();
+}
 
 let audioCtx = null;
 let audioBuffer = null;
 let audioSource = null;
 let analyser = null;
+let bandIn = null;      // source → bandIn → a stop filter for each muted band → heard
+let heard = null;       // what is left after the mutes: the analyser and the speakers both take it from here
+let bandNodes = [];
+let outGain = null;     // the speakers' volume, after the analyser's tap, so muting the sound leaves the lips moving
+let muted = false;
 let freqData = null;
 let timeData = null;
 let isPlaying = false;
@@ -1883,21 +2205,45 @@ let playStartOffset = 0;
 let pausedAt = 0;
 let audioDuration = 0;
 let audioName = 'test-tone';
+let wavePeaks = null;   // the loaded sound as 2000 peaks, 0..1, for the player's waveform
+let waveDirty = true;   // the waveform wants drawing again (new sound, new size, new colours)
+const bandMute = { low: false, mid: false, high: false, sib: false, air: false };
 
 function ensureAudioCtx() {
   if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
   return audioCtx;
 }
 
+/* the sound as a row of peaks, loudest = 1 */
+function computeWavePeaks(buf, n = 2000) {
+  const out = new Float32Array(n), len = buf.length, per = len / n;
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < n; i++) {
+      const a = Math.floor(i * per), b = Math.min(len, Math.floor((i + 1) * per));
+      const stride = Math.max(1, ((b - a) / 96) | 0);
+      let pk = 0;
+      for (let k = a; k < b; k += stride) { const v = d[k] < 0 ? -d[k] : d[k]; if (v > pk) pk = v; }
+      if (pk > out[i]) out[i] = pk;
+    }
+  }
+  let top = 0;
+  for (let i = 0; i < n; i++) if (out[i] > top) top = out[i];
+  if (top > 0) for (let i = 0; i < n; i++) out[i] /= top;
+  return out;
+}
+
 async function loadAudioFile(file) {
   ensureAudioCtx();
   const arr = await file.arrayBuffer();
-  audioBuffer = await audioCtx.decodeAudioData(arr);
-  audioDuration = audioBuffer.duration;
+  const buf = await audioCtx.decodeAudioData(arr);
+  transportStop();
+  audioBuffer = buf;
+  audioDuration = buf.duration;
   audioName = file.name;
-  document.getElementById('audio-name').textContent = file.name + ' · ' + audioDuration.toFixed(2) + 's';
-  document.getElementById('t-tot').textContent = formatTime(audioDuration * 1000);
+  wavePeaks = computeWavePeaks(buf);
   pausedAt = 0;
+  audioLoaded();
 }
 
 /* simple test-tone buffer so the UI does something on first load */
@@ -1914,91 +2260,260 @@ function buildTestTone() {
   }
   audioBuffer = buf;
   audioDuration = dur;
-  document.getElementById('t-tot').textContent = formatTime(dur * 1000);
+  wavePeaks = computeWavePeaks(buf);
+  audioLoaded();
+}
+
+/* the analyser and the way out, made once */
+function ensureGraph() {
+  if (analyser) return;
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 1024;
+  analyser.smoothingTimeConstant = lipSync[lipSync.method].smoothing;
+  freqData = new Uint8Array(analyser.frequencyBinCount);
+  timeData = new Uint8Array(analyser.fftSize);
+  bandIn = audioCtx.createGain();
+  heard = audioCtx.createGain();
+  outGain = audioCtx.createGain();
+  outGain.gain.value = muted ? 0 : 1;
+  heard.connect(analyser);
+  heard.connect(outGain);
+  outGain.connect(audioCtx.destination);
+  rebuildBandChain();
+}
+
+/* A muted band is cut out of the sound itself: what is below the band goes
+   through a low-pass, what is above it through a high-pass, and the two are
+   added (sixteenth-order Butterworth each, 96 dB an octave: 3 dB down at the
+   band's edge, so the band's neighbours are left alone). One such stage for
+   each muted band, in a row. The lips listen after the cut, so they lose the
+   band as the ear does. */
+const BAND_CUT_ORDER = 16;
+const BAND_CUT_Q = Array.from({ length: BAND_CUT_ORDER / 2 }, (_, k) => 1 / (2 * Math.cos(Math.PI * (2 * k + 1) / (2 * BAND_CUT_ORDER))));
+function rebuildBandChain() {
+  if (!bandIn) return;
+  bandIn.disconnect();
+  for (const n of bandNodes) n.disconnect();
+  bandNodes = [];
+  let head = bandIn;
+  const bands = lipSync[lipSync.method].bands, top = audioCtx.sampleRate / 2 - 100;
+  for (const b of LIP_BANDS) {
+    if (!bandMute[b]) continue;
+    const sum = audioCtx.createGain();
+    const side = (type, hz) => {
+      let n = head;
+      for (const q of BAND_CUT_Q) {
+        const f = audioCtx.createBiquadFilter();
+        f.type = type;
+        f.frequency.value = Math.max(10, Math.min(top, hz));
+        f.Q.value = 20 * Math.log10(q);      // for these two filter types the Web Audio Q is in decibels
+        n.connect(f);
+        bandNodes.push(f);
+        n = f;
+      }
+      n.connect(sum);
+    };
+    side('lowpass', bands[b][0]);
+    side('highpass', bands[b][1]);
+    bandNodes.push(sum);
+    head = sum;
+  }
+  head.connect(heard);
+}
+/* the same, with the sound ducked for a moment while playing so the change does not click */
+let bandChainTimer = 0;
+function retuneBandChain() {
+  if (!bandIn) return;
+  if (!isPlaying) { rebuildBandChain(); return; }
+  clearTimeout(bandChainTimer);
+  const g = outGain.gain;
+  g.cancelScheduledValues(audioCtx.currentTime);
+  g.setTargetAtTime(0, audioCtx.currentTime, 0.006);
+  bandChainTimer = setTimeout(() => {
+    rebuildBandChain();
+    outGain.gain.setTargetAtTime(muted ? 0 : 1, audioCtx.currentTime, 0.01);
+  }, 35);
+}
+function setBandMute(band, on) {
+  if (!(band in bandMute) || bandMute[band] === !!on) return;
+  bandMute[band] = !!on;
+  retuneBandChain();
+  reshowPlace();
+  refreshLipUI();
+}
+
+/* ─── the transport ──────────────────────────────────────────────────────
+   One place in the sound, in seconds, playing or not. A sound source can
+   be started once only, so every play, seek and loop-change makes a new
+   one; an old one is let go with its `ended` handler taken off, so its
+   ending can never be mistaken for the sound running out. (Until v013 a
+   seek while playing started again from zero, and the replaced source's
+   `ended` then froze the face with the sound still running; pause lost its
+   place for the same reason.)
+
+   A track imported with no sound of its own runs on the wall clock; with a
+   sound, it reads the sound's clock, so it seeks and loops with it. */
+function dropSource() {
+  const s = audioSource;
+  audioSource = null;
+  if (!s) return;
+  s.onended = null;
+  try { s.stop(); } catch (_) {}
+  s.disconnect();
 }
 
 function startPlayback(fromOffset = 0) {
   if (!audioBuffer) buildTestTone();
   ensureAudioCtx();
   if (audioCtx.state === 'suspended') audioCtx.resume();
+  ensureGraph();
+  dropSource();
 
-  if (audioSource) try { audioSource.stop(); } catch {}
-  audioSource = audioCtx.createBufferSource();
-  audioSource.buffer = audioBuffer;
-  audioSource.loop = !!renderConfig.loopAudio;
-
-  if (!analyser) {
-    analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 1024;
-    analyser.smoothingTimeConstant = 0.55;
-    freqData = new Uint8Array(analyser.frequencyBinCount);
-    timeData = new Uint8Array(analyser.fftSize);
-  }
-  audioSource.connect(analyser);
-  analyser.connect(audioCtx.destination);
-  audioSource.start(0, fromOffset);
-  playStartCtxTime = audioCtx.currentTime;
-  playStartOffset = fromOffset;
-  isPlaying = true;
-  setStatus('live', 'playing · live FFT');
-  audioSource.onended = () => {
-    if (isPlaying) {
-      isPlaying = false;
-      pausedAt = 0;
-      setStatus('idle', 'idle');
-      document.getElementById('btn-play').textContent = '▶ play';
-    }
+  const src = audioCtx.createBufferSource();
+  src.buffer = audioBuffer;
+  src.loop = !!renderConfig.loopAudio;
+  src.connect(bandIn);
+  const from = fromOffset > 0 && fromOffset < audioDuration - 0.02 ? fromOffset : 0;
+  src.start(0, from);
+  src.onended = () => {
+    if (audioSource !== src) return;       // replaced or let go by hand: not the end of the sound
+    audioSource = null;
+    isPlaying = false;
+    trackPlaying = false;
+    pausedAt = 0;
+    showPlace(0);
+    setStatus('idle', 'idle');
+    syncPlayUI();
   };
-}
-
-function stopPlayback() {
-  if (audioSource) try { audioSource.stop(); } catch {}
-  isPlaying = false;
-  pausedAt = 0;
-  setStatus('idle', 'idle');
-  document.getElementById('btn-play').textContent = '▶ play';
+  audioSource = src;
+  playStartCtxTime = audioCtx.currentTime;
+  playStartOffset = from;
+  isPlaying = true;
+  placeShown = false;
+  setStatus('live', 'playing · live FFT');
 }
 
 function getPlaybackTime() {
   if (!isPlaying) return pausedAt;
-  return playStartOffset + (audioCtx.currentTime - playStartCtxTime);
+  let t = playStartOffset + (audioCtx.currentTime - playStartCtxTime);
+  if (audioDuration > 0) t = renderConfig.loopAudio ? t % audioDuration : Math.min(t, audioDuration);
+  return t;
 }
 
-/* compute viseme weights from frequency data this frame */
+/* loop switched while the sound plays: keep the place, which the running
+   source may already have passed the end of */
+function loopChanged() {
+  if (audioSource) audioSource.loop = !!renderConfig.loopAudio;
+  if (!isPlaying || !(audioDuration > 0)) return;
+  const t = (playStartOffset + (audioCtx.currentTime - playStartCtxTime)) % audioDuration;
+  playStartOffset = t;
+  playStartCtxTime = audioCtx.currentTime;
+}
+
+const silentTrack = () => audioName === 'test-tone' && !!importedTrack;     // a track with no sound of its own
+let scrubHeld = false;      // the pointer is down on the waveform
+let scrubResume = false;    // …and the sound, made to wait by a drag, goes on when it is let go
+const transportPlaying = () => isPlaying || trackPlaying;
+function transportDuration() {
+  return silentTrack() ? importedTrack.duration_ms / 1000 : audioDuration;
+}
+function transportTime() {
+  if (isPlaying) return getPlaybackTime();
+  if (trackPlaying) return Math.min(transportDuration(), (performance.now() - trackPlayStart) / 1000);
+  return pausedAt;
+}
+function transportPlay(from) {
+  const dur = transportDuration();
+  let t = from == null ? pausedAt : from;
+  if (!(t > 0) || t >= dur - 0.02) t = 0;
+  if (silentTrack()) {
+    trackPlaying = true;
+    trackPlayStart = performance.now() - t * 1000;
+    placeShown = false;
+    setStatus('live', 'playing track');
+  } else {
+    startPlayback(t);
+    trackPlaying = !!importedTrack;
+  }
+  syncPlayUI();
+}
+/* paused, the face holds the shape the sound has at that place (`quiet`: the
+   waveform is being dragged and the sound will go on when it is let go) */
+function transportPause(quiet) {
+  if (!transportPlaying()) return;
+  const t = transportTime();
+  dropSource();
+  isPlaying = false;
+  trackPlaying = false;
+  pausedAt = t;
+  showPlace(t);
+  if (!quiet) setStatus('idle', 'paused');
+  syncPlayUI();
+}
+function transportStop() {
+  dropSource();
+  isPlaying = false;
+  trackPlaying = false;
+  pausedAt = 0;
+  showPlace(0);
+  setStatus('idle', 'idle');
+  syncPlayUI();
+}
+function transportSeek(t) {
+  const dur = transportDuration();
+  t = Math.max(0, Math.min(Math.max(0, dur - 0.03), t));
+  if (transportPlaying()) transportPlay(t); else { pausedAt = t; showPlace(t); }
+  syncPlayUI();
+}
+
+/* the live sound, this frame: the analyser's spectrum, and for the classic
+   method the loudness of its waveform */
 function analyzeAudioFrame() {
   if (!analyser) return;
   analyser.getByteFrequencyData(freqData);
+  lipFromSpectrum(freqData, audioCtx.sampleRate, analyser.fftSize, () => {
+    analyser.getByteTimeDomainData(timeData);
+    let sum = 0;
+    for (let i = 0; i < timeData.length; i++) {
+      const v = (timeData[i] - 128) / 128;
+      sum += v * v;
+    }
+    return Math.sqrt(sum / timeData.length);   // 0..~0.5
+  });
+}
 
-  const sr = audioCtx.sampleRate;
-  const binHz = sr / analyser.fftSize;
+/* viseme weights from one reading of the spectrum, in the bytes an
+   AnalyserNode gives. `loudness` is asked for the RMS of the waveform only
+   by the method that needs it. */
+function lipFromSpectrum(freqData, sr, fftSize, loudness) {
+  const cfg = lipSync[lipSync.method];
+  const binHz = sr / fftSize;
 
-  function bandEnergy(loHz, hiHz) {
-    const lo = Math.max(0, Math.floor(loHz / binHz));
-    const hi = Math.min(freqData.length - 1, Math.ceil(hiHz / binHz));
+  function bandEnergy(band) {
+    const lo = Math.max(0, Math.floor(cfg.bands[band][0] / binHz));
+    const hi = Math.min(freqData.length - 1, Math.ceil(cfg.bands[band][1] / binHz));
     let sum = 0, n = 0;
     for (let i = lo; i <= hi; i++) { sum += freqData[i]; n++; }
-    return n > 0 ? (sum / n) / 255 : 0;
+    lipBandLevel[band] = n > 0 ? (sum / n) / 255 : 0;
+    // a muted band is already cut from what the analyser hears; what leaks past the filter's skirts is dropped too
+    return bandMute[band] ? 0 : lipBandLevel[band];
   }
 
-  const eLow  = bandEnergy(80, 700);     // F1 vowels low
-  const eMid  = bandEnergy(700, 1800);   // F1 vowels mid
-  const eHi   = bandEnergy(1800, 3500);  // F2 front vowels
-  const eSib  = bandEnergy(4000, 9000);  // sibilants/fricatives
-  const eAir  = bandEnergy(9000, 15000); // FF / SS air
-
-  // overall RMS-ish from time-domain (cheap)
-  analyser.getByteTimeDomainData(timeData);
-  let sum = 0;
-  for (let i = 0; i < timeData.length; i++) {
-    const v = (timeData[i] - 128) / 128;
-    sum += v * v;
-  }
-  const rms = Math.sqrt(sum / timeData.length);  // 0..~0.5
-
-  const speechActive = rms > 0.012;
+  const eLow  = bandEnergy('low');    // F1 vowels low
+  const eMid  = bandEnergy('mid');    // F1 vowels mid
+  const eHi   = bandEnergy('high');   // F2 front vowels
+  const eSib  = bandEnergy('sib');    // sibilants/fricatives
+  const eAir  = bandEnergy('air');    // FF / SS air
 
   // reset all viseme targets toward 0 (will be overwritten below)
   for (const v of Object.keys(VISEME_PARAMS)) stateTarget['viseme_' + v] = 0;
+
+  if (lipSync.method === 'blend') { lipBlend(eLow, eMid, eHi, eSib, eAir, cfg.gate); return; }
+
+  // overall RMS-ish from time-domain (cheap)
+  const rms = loudness();
+
+  const speechActive = rms > cfg.gate;
 
   if (!speechActive) {
     stateTarget.viseme_sil = 1;
@@ -2045,6 +2560,129 @@ function analyzeAudioFrame() {
   stateTarget.viseme_sil = Math.max(0, 1 - amp * 1.3);
 }
 
+/* ─── the face at a place in the sound ───────────────────────────────────
+   When the sound is not running the face shows the place the playhead is
+   at: paused, it holds the shape the sound has there, to be worked on; moved
+   along the waveform it shows each place passed. The spectrum is worked out
+   from the samples as an AnalyserNode would report it at that place — the
+   1024 samples before it, Blackman window, |X|/N, smoothed over the
+   readings before it (one every 60th of a second), in dB from −100 to −30
+   as 0…255 — and goes through the same method as the live sound. */
+const PLACE_N = 1024;
+const placeRe = new Float32Array(PLACE_N), placeIm = new Float32Array(PLACE_N);
+const placeMag = new Float32Array(PLACE_N / 2), placeBytes = new Uint8Array(PLACE_N / 2);
+const PLACE_WIN = new Float32Array(PLACE_N), PLACE_REV = new Uint16Array(PLACE_N);
+const PLACE_COS = new Float32Array(PLACE_N / 2), PLACE_SIN = new Float32Array(PLACE_N / 2);
+for (let i = 0; i < PLACE_N; i++) {
+  let r = 0;
+  for (let b = 0; b < 10; b++) r |= ((i >> b) & 1) << (9 - b);
+  PLACE_REV[i] = r;
+  PLACE_WIN[i] = 0.42 - 0.5 * Math.cos(2 * Math.PI * i / PLACE_N) + 0.08 * Math.cos(4 * Math.PI * i / PLACE_N);
+}
+for (let i = 0; i < PLACE_N / 2; i++) { PLACE_COS[i] = Math.cos(2 * Math.PI * i / PLACE_N); PLACE_SIN[i] = Math.sin(2 * Math.PI * i / PLACE_N); }
+function placeFFT(re, im) {
+  for (let i = 0; i < PLACE_N; i++) {
+    const j = PLACE_REV[i];
+    if (j > i) { let x = re[i]; re[i] = re[j]; re[j] = x; x = im[i]; im[i] = im[j]; im[j] = x; }
+  }
+  for (let size = 2; size <= PLACE_N; size <<= 1) {
+    const half = size >> 1, stride = PLACE_N / size;
+    for (let i = 0; i < PLACE_N; i += size) {
+      for (let j = 0, k = 0; j < half; j++, k += stride) {
+        const c = PLACE_COS[k], sn = -PLACE_SIN[k];
+        const a = i + j, b = a + half;
+        const tr = re[b] * c - im[b] * sn, ti = re[b] * sn + im[b] * c;
+        re[b] = re[a] - tr; im[b] = im[a] - ti;
+        re[a] += tr; im[a] += ti;
+      }
+    }
+  }
+}
+
+let placeShown = false;     // the face shows a place worked out from the samples, not the live sound
+
+function showPlace(t) {
+  placeShown = true;
+  if (audioBuffer && !silentTrack()) {
+    const sr = audioBuffer.sampleRate, len = audioBuffer.length, nCh = audioBuffer.numberOfChannels;
+    const chans = [];
+    for (let c = 0; c < nCh; c++) chans.push(audioBuffer.getChannelData(c));
+    const at = k => { if (k < 0 || k >= len) return 0; let x = 0; for (let c = 0; c < nCh; c++) x += chans[c][k]; return x / nCh; };
+    const smooth = lipSync[lipSync.method].smoothing;
+    // as many readings back as the smoothing still remembers (to 2 %), a second at most
+    const frames = smooth > 0 ? Math.min(60, Math.ceil(Math.log(0.02) / Math.log(smooth))) : 1;
+    placeMag.fill(0);
+    let end = 0;
+    for (let f = frames - 1; f >= 0; f--) {
+      end = Math.round((t - f / 60) * sr);
+      for (let i = 0; i < PLACE_N; i++) { placeRe[i] = at(end - PLACE_N + i) * PLACE_WIN[i]; placeIm[i] = 0; }
+      placeFFT(placeRe, placeIm);
+      for (let k = 0; k < PLACE_N / 2; k++) {
+        const m = Math.sqrt(placeRe[k] * placeRe[k] + placeIm[k] * placeIm[k]) / PLACE_N;
+        placeMag[k] = smooth * placeMag[k] + (1 - smooth) * m;
+      }
+    }
+    for (let k = 0; k < PLACE_N / 2; k++) {
+      const b = placeMag[k] > 0 ? Math.floor((255 / 70) * (20 * Math.log10(placeMag[k]) + 100)) : 0;
+      placeBytes[k] = b < 0 ? 0 : b > 255 ? 255 : b;
+    }
+    lipFromSpectrum(placeBytes, sr, PLACE_N, () => {
+      // the waveform of the same 1024 samples, in the bytes getByteTimeDomainData gives
+      let sum = 0;
+      for (let i = 0; i < PLACE_N; i++) {
+        let b = Math.floor(128 * (1 + at(end - PLACE_N + i)));
+        b = b < 0 ? 0 : b > 255 ? 255 : b;
+        const v = (b - 128) / 128;
+        sum += v * v;
+      }
+      let rms = Math.sqrt(sum / PLACE_N);
+      // the live sound reaches the analyser with its muted bands cut out: take their part of the power off
+      if (LIP_BANDS.some(b => bandMute[b])) {
+        const bands = lipSync[lipSync.method].bands, binHz = sr / PLACE_N;
+        let all = 0, cut = 0;
+        for (let k = 1; k < PLACE_N / 2; k++) {
+          const pw = placeRe[k] * placeRe[k] + placeIm[k] * placeIm[k], hz = k * binHz;
+          all += pw;
+          if (LIP_BANDS.some(b => bandMute[b] && hz >= bands[b][0] && hz < bands[b][1])) cut += pw;
+        }
+        if (all > 0) rms *= Math.sqrt(Math.max(0, 1 - cut / all));
+      }
+      return rms;
+    });
+  }
+  if (importedTrack) evalTrack(t * 1000);
+}
+/* the lip settings changed while a place is on show: read the place again */
+function reshowPlace() {
+  if (placeShown && !isPlaying) showPlace(pausedAt);
+}
+
+/* the 'blend' method — the allocation wireface.js makes in lipFrame(), kept
+   number for number so the editor shows what the library will do. The viseme
+   targets are already zero when this is called. */
+function lipBlend(eLow, eMid, eHi, eSib, eAir, gate) {
+  const amp = Math.max(eLow, eMid, eHi, eSib);
+  if (amp < gate) { stateTarget.viseme_sil = 1; stateTarget.jawOpen = 0; return; }
+  stateTarget.jawOpen = amp * 0.7;
+  const totalE = eLow + eMid + eHi + eSib + 1e-6;
+  // sibilants register as their own shape even at modest energy
+  if (eSib > 0.20) {
+    stateTarget.viseme_SS = Math.min(1, eSib * 1.4);
+    if (eAir > 0.20) stateTarget.viseme_FF = Math.min(0.7, eAir * 0.9);
+  }
+  // vowels share the amplitude by their band's part of the total
+  const wLow = eLow / totalE, wMid = eMid / totalE, wHi = eHi / totalE;
+  if (eLow > eMid && eLow > 0.18) {
+    stateTarget.viseme_O = Math.min(1, eLow * 1.1 * (eHi < 0.20 ? 1.1 : 0.8));
+    stateTarget.viseme_aa = Math.min(1, wMid * amp * 1.6);
+    if (eHi < 0.18) stateTarget.viseme_U = Math.min(0.7, eLow * 0.9);
+  } else if (eMid >= eLow * 0.9) {
+    stateTarget.viseme_aa = Math.min(1, wLow * amp * 1.6);
+    stateTarget.viseme_E = Math.min(1, wMid * amp * 1.4);
+    if (eHi > 0.18) stateTarget.viseme_I = Math.min(1, wHi * amp * 1.5);
+  }
+}
+
 /* ─── 7. IDLE MICRO-MOVEMENTS ───────────────────────────────────────────
    Auto blinks, slight head bob, brow micro-shifts. Always layered, but
    suppressed when user is dragging a slider for that channel. */
@@ -2052,6 +2690,8 @@ function analyzeAudioFrame() {
 let nextBlink = 1.5 + Math.random() * 3;
 let blinkUntil = 0;
 let elapsedSec = 0;
+const BLINK_S = 0.2;      // one blink: shut in 60 ms, held 70 ms, open in 70 ms
+let blinkPulse = 0;       // 0..1 — how far the idle blink shuts the eyes this frame
 
 function idleAnimate(dt) {
   elapsedSec += dt;
@@ -2059,20 +2699,19 @@ function idleAnimate(dt) {
   const trackCh = (trackPlaying && importedTrack && importedTrack.channels) ? importedTrack.channels : null;
   const drivenByTrack = (ch) => trackCh && trackCh[ch] && trackCh[ch].length > 0;
 
-  // blinks — only auto-blink if eyeBlink isn't being driven externally
+  // blinks — only auto-blink if eyeBlink isn't being driven externally. The
+  // blink is kept as a pulse and laid over the mood's eyelids in
+  // updateMoodBlend(): until v013 the mood blend wrote the eyelid targets
+  // after this ran, every frame, and the face never blinked.
+  blinkPulse = 0;
   if (!drivenByTrack('eyeBlinkLeft') && !drivenByTrack('eyeBlinkRight')) {
     if (elapsedSec > nextBlink && elapsedSec > blinkUntil) {
-      blinkUntil = elapsedSec + 0.16;
+      blinkUntil = elapsedSec + BLINK_S;
       nextBlink = elapsedSec + 2.5 + Math.random() * 4.5;
     }
     if (elapsedSec < blinkUntil) {
-      const phase = (blinkUntil - elapsedSec) / 0.16;
-      const v = 1 - Math.abs(phase - 0.5) * 2;
-      if (!manualLock.eyeBlinkLeft)  stateTarget.eyeBlinkLeft  = v;
-      if (!manualLock.eyeBlinkRight) stateTarget.eyeBlinkRight = v;
-    } else {
-      if (!manualLock.eyeBlinkLeft  && stateTarget.eyeBlinkLeft  > 0 && stateTarget.eyeBlinkLeft  < 0.05) stateTarget.eyeBlinkLeft  = 0;
-      if (!manualLock.eyeBlinkRight && stateTarget.eyeBlinkRight > 0 && stateTarget.eyeBlinkRight < 0.05) stateTarget.eyeBlinkRight = 0;
+      const ph = 1 - (blinkUntil - elapsedSec) / BLINK_S;       // 0 → 1 through the blink
+      blinkPulse = ph < 0.3 ? ph / 0.3 : ph < 0.65 ? 1 : (1 - ph) / 0.35;
     }
   }
 
@@ -2323,14 +2962,7 @@ async function importTrack(file) {
   document.getElementById('track-info').textContent =
     formatLabel + ' · ' + (importedTrack.duration_ms/1000).toFixed(2) + 's · ' +
     Object.keys(importedTrack.channels || {}).length + ' channels';
-  document.getElementById('t-tot').textContent = formatTime(importedTrack.duration_ms);
-}
-
-function playTrack() {
-  if (!importedTrack) return;
-  trackPlaying = true;
-  trackPlayStart = performance.now();
-  setStatus('live', 'playing track');
+  transportStop();
 }
 
 function evalTrack(tMs) {
@@ -2356,109 +2988,177 @@ function evalTrack(tMs) {
 
 /* ─── 9. UI BINDINGS ───────────────────────────────────────────────────── */
 
-const groupOrder = ['mouth', 'jaw', 'eyes', 'brows', 'nose', 'head'];
-const groupLabels = { mouth: 'mouth · oculus visemes', jaw: 'jaw + lips', eyes: 'eyes', brows: 'brows', nose: 'nose', head: 'head pose' };
+/* channels — one micro knob and one LED each, thirty in a strip under the
+   face, in four groups by what moves them:
+
+     sound  the lip analysis writes these from the sound, every frame
+     track  nothing in a sound moves these: only a phoneme-timed track
+            (track › import json) or a hand on the knob
+     mood   the mood blend
+     idle   the face on its own: blinks, glances, a slow sway
+
+   The knob is the channel's gain (drag up or down; double-click for 1×).
+   The LED is its live value: brighter is further from zero, blue is below
+   zero. Click the LED to switch the channel off — a gain of zero — and
+   again to bring it back. Shift-drag sets the value by hand and holds it
+   for a moment. */
+const KNOB_GROUPS = [
+  { cap: 'sound', tip: 'Moved by the sound: the lip analysis writes these every frame',
+    ch: ['jawOpen', 'viseme_sil', 'viseme_aa', 'viseme_E', 'viseme_I', 'viseme_O', 'viseme_U', 'viseme_SS', 'viseme_FF'] },
+  { cap: 'track', tip: 'Nothing in a sound moves these: only a phoneme-timed track (track › import json), or a hand on the knob',
+    ch: ['viseme_PP', 'viseme_TH', 'viseme_DD', 'viseme_kk', 'viseme_CH', 'viseme_nn', 'viseme_RR', 'mouthPucker'] },
+  { cap: 'mood', tip: 'Moved by the mood',
+    ch: ['mouthSmile', 'browInnerUp', 'browOuterUp', 'browDown', 'eyeSquint', 'noseSneer'] },
+  { cap: 'idle', tip: 'Moved by the face on its own: blinks, glances (seen with pupils on), a slow sway of the head',
+    ch: ['eyeBlinkLeft', 'eyeBlinkRight', 'eyeLookH', 'eyeLookV', 'headRotateX', 'headRotateY', 'headRotateZ'] },
+];
+const KNOB_LABEL = {
+  jawOpen: 'jaw', mouthSmile: 'smil', mouthPucker: 'puck',
+  eyeBlinkLeft: 'blL', eyeBlinkRight: 'blR', eyeLookH: 'lkH', eyeLookV: 'lkV', eyeSquint: 'sqnt',
+  browInnerUp: 'bIn', browOuterUp: 'bOut', browDown: 'bDn', noseSneer: 'sner',
+  headRotateX: 'hdX', headRotateY: 'hdY', headRotateZ: 'hdZ',
+};
+const CHAN_HINT = 'drag ↕ gain · click a light: off · shift-drag: by hand';
 
 const chanList = document.getElementById('chan-list');
+const chanRead = document.getElementById('ch-read');
 const chanRefs = {};
+const chanSource = {};  // channel → the name of its group
+const channelOff = {};  // channel → switched off by its LED
+let chanShown = null;   // the channel under the pointer or being dragged
 
-for (const g of groupOrder) {
-  const grp = document.createElement('div');
-  grp.className = 'chan-group';
-  const lbl = document.createElement('div');
-  lbl.className = 'label';
-  lbl.textContent = groupLabels[g];
-  grp.appendChild(lbl);
-  for (const ch of CHANNEL_NAMES) {
-    if (CHANNELS[ch].group !== g) continue;
-    const row = document.createElement('div');
-    row.className = 'chan';
-    const name = document.createElement('div');
-    name.className = 'chan-name';
-    name.textContent = ch.replace('viseme_', 'vis·').replace('Rotate', '·');
-    name.title = ch;
-    const bar = document.createElement('div');
-    bar.className = 'chan-bar';
-    const fill = document.createElement('div');
-    fill.className = 'fill';
-    const live = document.createElement('div');
-    live.className = 'live';
-    bar.appendChild(fill);
-    bar.appendChild(live);
-    const val = document.createElement('div');
-    val.className = 'chan-val';
-    val.textContent = '0.00';
+function showChan(ch) {
+  chanShown = ch;
+  chanRead.textContent = ch
+    ? ch + ' · ' + state[ch].toFixed(2) + ' · ' + (channelOff[ch] ? 'off' : 'gain ×' + (channelGains[ch] || 1).toFixed(2)) + ' · ' + chanSource[ch]
+    : CHAN_HINT;
+}
 
-    /* per-channel gain knob */
+for (const group of KNOB_GROUPS) {
+  const box = document.createElement('div');
+  box.className = 'kgroup';
+  box.title = group.tip;
+  const cap = document.createElement('div');
+  cap.className = 'cap';
+  cap.textContent = group.cap;
+  const krow = document.createElement('div');
+  krow.className = 'krow';
+  box.append(cap, krow);
+  chanList.appendChild(box);
+
+  for (const ch of group.ch) {
+    const range = CHANNELS[ch].range;
+    chanSource[ch] = group.cap;
+
+    const cell = document.createElement('div');
+    cell.className = 'kn';
+    cell.tabIndex = 0;
+    cell.setAttribute('role', 'slider');
+    cell.setAttribute('aria-label', ch + ' gain');
+    cell.setAttribute('aria-valuemin', '0');
+    cell.setAttribute('aria-valuemax', '4');
+    cell.title = ch;
+    const ledb = document.createElement('button');
+    ledb.className = 'ledb';
+    ledb.tabIndex = -1;
+    ledb.setAttribute('aria-label', ch + ' off');
+    ledb.setAttribute('aria-pressed', 'false');
+    const led = document.createElement('span');
+    led.className = 'led';
+    ledb.appendChild(led);
     const knob = document.createElement('div');
     knob.className = 'knob';
-    knob.title = ch + ' gain — drag vertically · double-click to reset';
     const marker = document.createElement('div');
     marker.className = 'knob-marker';
     knob.appendChild(marker);
+    const lab = document.createElement('span');
+    lab.className = 'lab';
+    lab.textContent = KNOB_LABEL[ch] || ch.replace('viseme_', '');
+    cell.append(ledb, knob, lab);
+    krow.appendChild(cell);
 
-    row.appendChild(name);
-    row.appendChild(bar);
-    row.appendChild(val);
-    row.appendChild(knob);
-    grp.appendChild(row);
-    chanRefs[ch] = { fill, val, bar, knob };
-
-    /* knob drag handler — vertical drag changes the gain slider in [-2, +2].
-       Gain multiplier is 2^k so knob center is unity, full left ≈ 1/4×, full
-       right ≈ 4×. Double-click resets to 0 (no gain). */
+    /* gain: slider position k in [-2, +2], multiplier 2^k — the top of the
+       dial is 1×, full left ¼×, full right 4×. Off is a gain of zero, kept
+       apart from the dial so the dial is where it was when the channel
+       comes back. */
     channelGains[ch] = 1.0;
     channelGainSliders[ch] = 0;
-    let knobDragging = false, knobStartY = 0, knobStartK = 0;
-    function applyKnob(ch, k) {
-      k = Math.max(-2, Math.min(2, k));
+    channelOff[ch] = false;
+    const applyKnob = (ch, k, off) => {
+      k = Math.max(-2, Math.min(2, +k || 0));
+      if (off !== undefined) channelOff[ch] = !!off;
       channelGainSliders[ch] = k;
-      channelGains[ch] = Math.pow(2, k);
+      channelGains[ch] = channelOff[ch] ? 0 : Math.pow(2, k);
       marker.style.transform = `rotate(${k * 67.5}deg)`;
-      knob.classList.toggle('gained', Math.abs(k) > 0.01);
-    }
-    knob.addEventListener('pointerdown', e => {
-      knobDragging = true; knobStartY = e.clientY; knobStartK = channelGainSliders[ch];
-      knob.setPointerCapture(e.pointerId); e.preventDefault();
-    });
-    knob.addEventListener('pointermove', e => {
-      if (!knobDragging) return;
-      const dy = knobStartY - e.clientY;       // up = positive
-      applyKnob(ch, knobStartK + dy * 0.02);   // 200px drag = full range
-    });
-    knob.addEventListener('pointerup', () => { knobDragging = false; });
-    knob.addEventListener('dblclick', () => applyKnob(ch, 0));
-    chanRefs[ch].applyKnob = applyKnob;
+      cell.classList.toggle('gained', Math.abs(k) > 0.01);
+      cell.classList.toggle('off', channelOff[ch]);
+      cell.setAttribute('aria-valuenow', channelGains[ch].toFixed(2));
+      ledb.setAttribute('aria-pressed', String(channelOff[ch]));
+    };
+    applyKnob(ch, 0);
+    chanRefs[ch] = { led, cell, applyKnob, q: NaN };
 
-    /* drag-to-set */
-    const range = CHANNELS[ch].range;
-    let dragging = false;
-    function setFromX(clientX) {
-      const r = bar.getBoundingClientRect();
-      const t = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
-      const v = range[0] + (range[1] - range[0]) * t;
-      stateTarget[ch] = v;
-      state[ch] = v;
-      manualLock[ch] = true;
-    }
-    bar.addEventListener('pointerdown', e => {
-      dragging = true;
-      bar.setPointerCapture(e.pointerId);
-      setFromX(e.clientX);
+    ledb.addEventListener('click', e => {
+      e.stopPropagation();
+      applyKnob(ch, channelGainSliders[ch], !channelOff[ch]);
+      showChan(ch);
     });
-    bar.addEventListener('pointermove', e => {
-      if (dragging) setFromX(e.clientX);
+
+    let drag = null, unlock = 0;
+    cell.addEventListener('pointerdown', e => {
+      if (e.target.closest('.ledb')) return;                 // the light is a switch, not the dial
+      drag = { y: e.clientY, k: channelGainSliders[ch], v: state[ch], byHand: e.shiftKey };
+      cell.setPointerCapture(e.pointerId);
+      e.preventDefault();
+      cell.focus({ preventScroll: true });
+      if (drag.byHand) {
+        clearTimeout(unlock);
+        manualValue[ch] = stateTarget[ch] = state[ch];
+        manualLock[ch] = true;
+        cell.classList.add('held');
+      }
+      showChan(ch);
     });
-    bar.addEventListener('pointerup', e => {
-      dragging = false;
-      // unlock after a moment so audio analysis resumes
-      setTimeout(() => { manualLock[ch] = false; }, 1200);
+    cell.addEventListener('pointermove', e => {
+      if (!drag) return;
+      const dy = drag.y - e.clientY;                       // up is more
+      if (drag.byHand) {
+        // 120 px of travel covers the channel's whole range
+        const v = Math.max(range[0], Math.min(range[1], drag.v + dy * (range[1] - range[0]) / 120));
+        manualValue[ch] = stateTarget[ch] = state[ch] = v;
+      } else {
+        applyKnob(ch, drag.k + dy * 0.02);                 // 200 px covers the whole dial
+      }
+      showChan(ch);
+    });
+    const endDrag = () => {
+      if (!drag) return;
+      if (drag.byHand) {
+        // let go after a moment so whatever drives the channel takes it back
+        unlock = setTimeout(() => { manualLock[ch] = false; delete manualValue[ch]; cell.classList.remove('held'); }, 1200);
+      }
+      drag = null;
+    };
+    cell.addEventListener('pointerup', endDrag);
+    cell.addEventListener('pointercancel', endDrag);
+    cell.addEventListener('dblclick', e => { if (e.target.closest('.ledb')) return; applyKnob(ch, 0); showChan(ch); });
+    cell.addEventListener('pointerenter', () => showChan(ch));
+    cell.addEventListener('pointerleave', () => { if (!drag) showChan(null); });
+    cell.addEventListener('focus', () => showChan(ch));
+    cell.addEventListener('blur', () => { if (chanShown === ch) showChan(null); });
+    cell.addEventListener('keydown', e => {
+      const step = e.key === 'ArrowUp' || e.key === 'ArrowRight' ? 0.1 : e.key === 'ArrowDown' || e.key === 'ArrowLeft' ? -0.1 : 0;
+      if (step) applyKnob(ch, channelGainSliders[ch] + step);
+      else if (e.key === 'Home' || e.key === '0') applyKnob(ch, 0);
+      else if (e.key === 'x' || e.key === 'X') applyKnob(ch, channelGainSliders[ch], !channelOff[ch]);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+      showChan(ch);
     });
   }
-  chanList.appendChild(grp);
 }
-
-document.getElementById('ch-count').textContent = String(CHANNEL_NAMES.length).padStart(2, '0');
+showChan(null);
 document.getElementById('coord-ch').textContent = String(CHANNEL_NAMES.length).padStart(2, '0');
 
 /* moods — preset weight sets */
@@ -2491,9 +3191,18 @@ function updateMoodBlend(dt) {
     for (const m of MOOD_NAMES) {
       target += (MOODS[m][ch] || 0) * moodCurrentWeights[m];
     }
+    // the idle blink shuts whatever the mood left open
+    if (blinkPulse > 0 && (ch === 'eyeBlinkLeft' || ch === 'eyeBlinkRight')) target += blinkPulse * (1 - target);
     stateTarget[ch] = target;
   }
+  // A mood's jaw. jawOpen is not a mood channel — speech owns its target — so
+  // the mood's share is kept apart and laid under the speech in
+  // smoothChannels(), as wireface.js does: 'surprise' opens the mouth.
+  let jaw = 0;
+  for (const m of MOOD_NAMES) jaw += (MOODS[m].jawOpen || 0) * moodCurrentWeights[m];
+  moodJaw = Math.max(0, Math.min(1, jaw));
 }
+let moodJaw = 0;
 
 /* mood click → set target weights (current weights crossfade in updateMoodBlend) */
 let activeMood = 'neutral';
@@ -2525,6 +3234,7 @@ document.querySelectorAll('[data-view]').forEach(btn => {
     } else {
       orbiting = true;
     }
+    document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('on', b === btn));
   });
 });
 
@@ -2553,7 +3263,7 @@ function setRcfgVal(key, val) {
   // snap to step relative to min — fixes odd-only sliders (cols/rows, step=2,
   // min=5/7) where previously `Math.round(9/2)*2 = 10 → +1 = 11`, shifting
   // every saved odd value up by 2 on reload.
-  v = min + Math.round((v - min) / step) * step;
+  v = Math.round((min + Math.round((v - min) / step) * step) * 1e6) / 1e6;
   renderConfig[key] = v;
   // update fill bar
   const fill = def.querySelector('.fill');
@@ -2647,6 +3357,10 @@ function applyBackgroundColor(hex) {
   renderConfig.backgroundColor = hex;
   const c = hex2rgb(hex);
   scene.clearColor = new BABYLON.Color4(c[0], c[1], c[2], 1);
+  // the brand, the rails and the player lie straight on the stage: dark ink on a light one, light on a dark
+  document.body.classList.toggle('stage-light', 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] > 0.55);
+  document.documentElement.style.background = hex;
+  waveDirty = true;
   const lbl = document.getElementById('color-bg-val');
   if (lbl) lbl.textContent = hex.replace('#', '').toUpperCase().slice(0, 3);
 }
@@ -2709,6 +3423,10 @@ document.querySelectorAll('[data-rcfg]').forEach(bar => {
   bar.addEventListener('pointerdown', e => { dragging = true; bar.setPointerCapture(e.pointerId); setFromX(e.clientX); });
   bar.addEventListener('pointermove', e => { if (dragging) setFromX(e.clientX); });
   bar.addEventListener('pointerup',   e => { dragging = false; });
+  bar.addEventListener('pointercancel', () => { dragging = false; });
+  // a double click puts the control back where the page started it
+  const rest = renderConfig[key];
+  bar.addEventListener('dblclick', () => setRcfgVal(key, rest));
 });
 
 document.querySelectorAll('[data-mode]').forEach(btn => {
@@ -2744,19 +3462,153 @@ document.querySelectorAll('[data-toggle]').forEach(t => {
       case 'mouthAnchor': /* takes effect next frame */ break;
       case 'eyeAnchor':   /* takes effect next frame */ break;
       case 'overlayTracksMesh': /* takes effect next frame */ break;
-      case 'loopAudio':
-        if (audioSource) audioSource.loop = !!renderConfig.loopAudio;
-        break;
+      case 'loopAudio': loopChanged(); break;
     }
   });
 });
 
+/* ─── lip sync panel ─────────────────────────────────────────────────────
+   The method switch, and the current method's gate, smoothing and five
+   bands. A band is a bar on a logarithmic axis, 20 Hz to 20 kHz: drag the
+   nearer edge, or type the edge in hertz. The two gates measure different
+   things (classic: loudness of the waveform; blend: the loudest band), so
+   each has its own scale: [least, most, step, curve]. The gate bars are
+   squared (curve 2), which keeps the quiet end fine and still reaches a
+   gate high enough to shut the mouth on loud speech. */
+const LIP_RANGE = {
+  gate:      { classic: [0, 0.5, 0.001, 2], blend: [0, 1, 0.01, 2] },
+  smoothing: { classic: [0, 0.95, 0.01, 1],  blend: [0, 0.95, 0.01, 1] },
+};
+const LIP_NOTE = { classic: 'one viseme a frame', blend: 'visemes mixed by band' };
+/* A band's name is a switch. Muted, the band is cut out of the sound — the
+   speakers and the lips both lose it — so what it adds can be heard and
+   seen by its absence. Shift-click leaves this band alone and mutes the
+   other four; shift-click it again to hear everything. Mutes are for
+   listening: they are not saved with a persona. */
+const F_MIN = 20, F_MAX = 20000;
+const hzToT = f => Math.log(f / F_MIN) / Math.log(F_MAX / F_MIN);
+const tToHz = t => F_MIN * Math.pow(F_MAX / F_MIN, t);
+const snapHz = f => (f < 200 ? Math.round(f / 5) * 5 : f < 1000 ? Math.round(f / 10) * 10 : f < 5000 ? Math.round(f / 50) * 50 : Math.round(f / 100) * 100);
+const bandLeds = {};
+
+function refreshLipUI() {
+  const m = lipSync.method, cfg = lipSync[m];
+  document.querySelectorAll('[data-lip-method]').forEach(b => b.classList.toggle('on', b.dataset.lipMethod === m));
+  const off = LIP_BANDS.filter(b => bandMute[b]);
+  document.getElementById('lip-read').textContent = off.length ? off.join(' · ') + ' muted' : LIP_NOTE[m];
+  for (const key of ['gate', 'smoothing']) {
+    const [min, max, step, curve] = LIP_RANGE[key][m];
+    const t = Math.pow(Math.max(0, Math.min(1, (cfg[key] - min) / (max - min))), 1 / curve);
+    document.querySelector(`[data-lip="${key}"] .fill`).style.width = (t * 100) + '%';
+    document.querySelector(`[data-lip-val="${key}"]`).textContent = cfg[key].toFixed(step < 0.01 ? 3 : 2);
+  }
+  document.querySelectorAll('.band').forEach(row => {
+    const [lo, hi] = cfg.bands[row.dataset.band];
+    row.classList.toggle('muted', bandMute[row.dataset.band]);
+    row.querySelector('.bn').setAttribute('aria-pressed', String(bandMute[row.dataset.band]));
+    const seg = row.querySelector('.seg');
+    seg.style.left = (hzToT(lo) * 100) + '%';
+    seg.style.width = ((hzToT(hi) - hzToT(lo)) * 100) + '%';
+    const inputs = row.querySelectorAll('input');
+    if (document.activeElement !== inputs[0]) inputs[0].value = Math.round(lo);
+    if (document.activeElement !== inputs[1]) inputs[1].value = Math.round(hi);
+  });
+}
+
+document.querySelectorAll('[data-lip-method]').forEach(b => {
+  b.addEventListener('click', () => setLipSync({ method: b.dataset.lipMethod }));
+});
+
+document.querySelectorAll('[data-lip]').forEach(bar => {
+  const key = bar.dataset.lip;
+  let dragging = false;
+  function setFromX(clientX) {
+    const [min, max, step, curve] = LIP_RANGE[key][lipSync.method];
+    const r = bar.getBoundingClientRect();
+    const t = Math.pow(Math.max(0, Math.min(1, (clientX - r.left) / r.width)), curve);
+    setLipSync({ [key]: min + Math.round((max - min) * t / step) * step });
+  }
+  bar.addEventListener('pointerdown', e => { dragging = true; bar.setPointerCapture(e.pointerId); setFromX(e.clientX); });
+  bar.addEventListener('pointermove', e => { if (dragging) setFromX(e.clientX); });
+  bar.addEventListener('pointerup', () => { dragging = false; });
+  bar.addEventListener('pointercancel', () => { dragging = false; });
+});
+
+document.querySelectorAll('.band').forEach(row => {
+  const band = row.dataset.band;
+  const bar = row.querySelector('.band-bar');
+  const inputs = row.querySelectorAll('input');
+  bandLeds[band] = { el: row.querySelector('.led'), q: -1 };
+
+  row.querySelector('.bn').addEventListener('click', e => {
+    if (!e.shiftKey) { setBandMute(band, !bandMute[band]); return; }
+    const alone = LIP_BANDS.every(b => bandMute[b] === (b !== band));
+    for (const b of LIP_BANDS) bandMute[b] = alone ? false : b !== band;
+    retuneBandChain();
+    refreshLipUI();
+  });
+
+  // move one edge, keeping the low edge under the high one
+  function setEdge(i, hz) {
+    const r = lipSync[lipSync.method].bands[band].slice();
+    r[i] = Math.max(F_MIN, Math.min(F_MAX, hz));
+    if (i === 0) r[0] = Math.min(r[0], r[1] - 10); else r[1] = Math.max(r[1], r[0] + 10);
+    setLipSync({ bands: { [band]: r } });
+  }
+  function hzAt(clientX) {
+    const r = bar.getBoundingClientRect();
+    return snapHz(tToHz(Math.max(0, Math.min(1, (clientX - r.left) / r.width))));
+  }
+  let edge = -1;
+  bar.addEventListener('pointerdown', e => {
+    const hz = hzAt(e.clientX), r = lipSync[lipSync.method].bands[band];
+    edge = Math.abs(Math.log(hz / r[0])) <= Math.abs(Math.log(hz / r[1])) ? 0 : 1;
+    bar.setPointerCapture(e.pointerId);
+    setEdge(edge, hz);
+  });
+  bar.addEventListener('pointermove', e => { if (edge >= 0) setEdge(edge, hzAt(e.clientX)); });
+  bar.addEventListener('pointerup', () => { edge = -1; });
+  bar.addEventListener('pointercancel', () => { edge = -1; });
+
+  inputs.forEach((inp, i) => {
+    inp.addEventListener('change', () => {
+      const hz = parseFloat(inp.value);
+      if (isFinite(hz)) setEdge(i, hz);
+      inp.blur();
+      refreshLipUI();
+    });
+    inp.addEventListener('keydown', e => {
+      if (e.key !== 'Escape') return;
+      inp.value = Math.round(lipSync[lipSync.method].bands[band][i]);   // give up the edit
+      inp.blur();
+    });
+  });
+});
+
+document.getElementById('lip-reset').addEventListener('click', () => {
+  for (const b of LIP_BANDS) bandMute[b] = false;
+  retuneBandChain();
+  setLipSync({ [lipSync.method]: JSON.parse(JSON.stringify(LIP_DEFAULTS[lipSync.method])) });
+});
+refreshLipUI();
+
 /* file inputs */
+document.getElementById('btn-load').addEventListener('click', () => document.getElementById('audio-file').click());
 document.getElementById('audio-file').addEventListener('change', async e => {
   const f = e.target.files[0];
-  if (!f) return;
-  await loadAudioFile(f);
+  e.target.value = '';
+  await loadSound(f);
 });
+
+/* default audio: the bundled sample, so play speaks without choosing a
+   file. Loading or dropping a sound replaces it; where the sample cannot be fetched
+   (a file:// page) the built-in test tone stays. */
+fetch('Wireface-001-kokoro-santa.mp3')
+  .then(r => (r.ok ? r.blob() : null))
+  .then(b => {
+    if (b && audioName === 'test-tone') return loadAudioFile(new File([b], 'Wireface-001-kokoro-santa.mp3', { type: 'audio/mpeg' }));
+  })
+  .catch(() => {});
 
 document.getElementById('json-file').addEventListener('change', async e => {
   const f = e.target.files[0];
@@ -2764,28 +3616,17 @@ document.getElementById('json-file').addEventListener('change', async e => {
   await importTrack(f);
 });
 
-/* ─── 9b. PRESET SYSTEM ────────────────────────────────────────────────────
-   localStorage-backed snapshots of the entire renderer state. Each preset
-   captures: renderConfig, channelGains, current mood, audio filename hint,
-   line/pupil colors. Audio files themselves cannot be persisted across
-   sessions (browser security blocks programmatic file access), but the
-   filename is remembered so the user can re-load the matching audio. */
+/* ─── 9b. PERSONAS ─────────────────────────────────────────────────────────
+   A persona is the whole face as one JSON document: renderConfig, the
+   channel gains, the mood, the lip-sync method with its gate, smoothing and
+   bands, and the name of the audio it was tuned on. It is the document the
+   library's loadPreset() reads.
 
-const PRESET_INDEX_KEY = 'wireface_preset_index';
-const PRESET_KEY = id => 'wireface_preset_' + id;
-
-function shortGuid() {
-  // 6-char base36 — collision-resistant enough for personal use
-  return Math.floor(Math.random() * 0x7fffffff).toString(36).slice(0, 6);
-}
-
-function readPresetIndex() {
-  try { return JSON.parse(localStorage.getItem(PRESET_INDEX_KEY) || '[]'); }
-  catch (_) { return []; }
-}
-function writePresetIndex(arr) {
-  localStorage.setItem(PRESET_INDEX_KEY, JSON.stringify(arr));
-}
+   Personas are kept as files in the browser's Origin Private File System
+   (OPFS): a folder only this address can see, on this machine, that stays
+   across reloads. Where the browser has none (some private windows, a
+   file:// page) they go to localStorage instead. Either way they live in
+   this browser, so export is how one moves elsewhere. */
 
 function snapshotPreset() {
   return {
@@ -2799,6 +3640,7 @@ function snapshotPreset() {
     audioName,
     lineColor: renderConfig.lineColor,
     pupilColor: renderConfig.pupilColor,
+    lipSync: JSON.parse(JSON.stringify(lipSync)),
   };
 }
 
@@ -2898,11 +3740,14 @@ function applyPreset(p) {
     if (typeof rebuildMinimalLines === 'function') rebuildMinimalLines();
     if (typeof applyMinimalSubVisibility === 'function') applyMinimalSubVisibility();
   }
-  // channel gains (knobs)
-  if (p.channelGainSliders) {
+  // channel gains (knobs). A gain of zero is a channel switched off. A preset
+  // made by the library carries gains and no dial positions.
+  if (p.channelGainSliders || p.channelGains) {
     for (const ch of CHANNEL_NAMES) {
-      const k = p.channelGainSliders[ch] || 0;
-      if (chanRefs[ch] && chanRefs[ch].applyKnob) chanRefs[ch].applyKnob(ch, k);
+      const g = p.channelGains ? p.channelGains[ch] : undefined;
+      const k = p.channelGainSliders && typeof p.channelGainSliders[ch] === 'number' ? p.channelGainSliders[ch]
+        : (typeof g === 'number' && g > 0 ? Math.log2(g) : 0);
+      if (chanRefs[ch] && chanRefs[ch].applyKnob) chanRefs[ch].applyKnob(ch, k, g === 0);
     }
   }
   // mood
@@ -2911,6 +3756,9 @@ function applyPreset(p) {
     for (const k of MOOD_NAMES) moodTargetWeights[k] = (k === activeMood) ? 1 : 0;
     document.querySelectorAll('[data-mood]').forEach(b => b.classList.toggle('on', b.dataset.mood === activeMood));
   }
+  // the lip-sync method and its settings; a persona without them leaves
+  // the ones in use alone, as the library's loadPreset() does
+  if (p.lipSync) setLipSync(p.lipSync);
   // audio name hint
   if (p.audioName && p.audioName !== audioName) {
     const t = document.getElementById('audio-name');
@@ -2918,147 +3766,926 @@ function applyPreset(p) {
   }
 }
 
-function refreshPresetList() {
-  const list = document.getElementById('preset-list');
-  if (!list) return;
-  const idx = readPresetIndex();
-  list.innerHTML = '';
-  document.getElementById('btn-preset-export-all').disabled = idx.length === 0;
-  for (const entry of idx) {
-    const item = document.createElement('div');
-    item.className = 'preset-item';
-    item.title = 'click row to load · ↓ download · × delete';
-    const name = document.createElement('div');
-    name.className = 'pname';
-    name.textContent = entry.name;
-    const dl = document.createElement('div');
-    dl.className = 'picon'; dl.textContent = '↓'; dl.title = 'download';
-    const del = document.createElement('div');
-    del.className = 'picon del'; del.textContent = '×'; del.title = 'delete';
-    item.appendChild(name); item.appendChild(dl); item.appendChild(del);
-    list.appendChild(item);
+/* the store: files in the Origin Private File System where the browser has
+   one, localStorage where it does not. Both speak list / read / write /
+   remove, keyed by a file-safe form of the persona's name. Beside each
+   persona's document sits a small picture of the face, kept as a file of
+   its own so the document stays the one the library reads. */
+const PERSONA_DIR = 'wireface-personas';
+const PERSONA_LS = 'wireface_persona_';
+const PERSONA_LS_PIC = 'wireface_personapic_';
+const personaKey = name => String(name).trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'persona';
 
-    name.addEventListener('click', () => {
-      const raw = localStorage.getItem(PRESET_KEY(entry.id));
-      if (!raw) return;
-      try { applyPreset(JSON.parse(raw)); } catch (e) { console.warn('preset load failed', e); }
-    });
-    dl.addEventListener('click', e => {
-      e.stopPropagation();
-      const raw = localStorage.getItem(PRESET_KEY(entry.id));
-      if (!raw) return;
-      const blob = new Blob([raw], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = `wireface_${entry.name}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    });
-    del.addEventListener('click', e => {
-      e.stopPropagation();
-      localStorage.removeItem(PRESET_KEY(entry.id));
-      writePresetIndex(idx.filter(x => x.id !== entry.id));
-      refreshPresetList();
-    });
+/* where a page has no storage at all (a sandboxed frame): personas last as
+   long as the page */
+function memoryPersonaStore(why) {
+  const docs = new Map(), pics = new Map(), flags = new Set();
+  return {
+    kind: 'memory', why,
+    async list() { return [...docs].map(([key, p]) => ({ key, name: String(p.name || key) })); },
+    async read(key) { if (!docs.has(key)) throw new Error('not found'); return JSON.parse(JSON.stringify(docs.get(key))); },
+    async write(key, obj) { docs.set(key, JSON.parse(JSON.stringify(obj))); },
+    async remove(key) { docs.delete(key); pics.delete(key); },
+    async writePic(key, blob) { pics.set(key, blob); },
+    async pic(key) { return pics.has(key) ? URL.createObjectURL(pics.get(key)) : ''; },
+    async movePic(from, to) { if (pics.has(from)) { pics.set(to, pics.get(from)); pics.delete(from); } },
+    async flag(name, on) { if (on !== undefined) { if (on) flags.add(name); else flags.delete(name); } return flags.has(name); },
+  };
+}
+/* a thing to remember about the store itself (the bundled faces were added):
+   kept by the store where it can, in localStorage otherwise */
+async function storeFlag(name, on) {
+  if (personaStore && typeof personaStore.flag === 'function') return !!(await personaStore.flag(name, on));
+  try {
+    if (on !== undefined) { if (on) localStorage.setItem('wireface_' + name, '1'); else localStorage.removeItem('wireface_' + name); }
+    return !!localStorage.getItem('wireface_' + name);
+  } catch (_) { return false; }
+}
+
+async function openPersonaStore() {
+  const host = window.WIREFACE_EDITOR_HOST;
+  if (host && host.store && typeof host.store.list === 'function') {
+    if (!host.store.kind) host.store.kind = 'host';
+    return host.store;
+  }
+  try {
+    if (!navigator.storage || !navigator.storage.getDirectory) throw new Error('no private file system');
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle(PERSONA_DIR, { create: true });
+    // some browsers hand out the folder but no way to write a file from the page
+    const probe = await dir.getFileHandle('.probe', { create: true });
+    if (typeof probe.createWritable !== 'function') throw new Error('no file writer on the page');
+    await dir.removeEntry('.probe').catch(() => {});
+    const put = async (file, data) => {
+      const h = await dir.getFileHandle(file, { create: true });
+      const w = await h.createWritable();
+      await w.write(data);
+      await w.close();
+    };
+    return {
+      kind: 'opfs',
+      async list() {
+        const out = [];
+        for await (const [file, h] of dir.entries()) {
+          if (h.kind !== 'file' || !file.endsWith('.json')) continue;
+          try {
+            const p = JSON.parse(await (await h.getFile()).text());
+            out.push({ key: file.slice(0, -5), name: String(p.name || file.slice(0, -5)) });
+          } catch (_) { /* not a persona: leave the file alone */ }
+        }
+        return out;
+      },
+      async read(key) {
+        const h = await dir.getFileHandle(key + '.json');
+        return JSON.parse(await (await h.getFile()).text());
+      },
+      async write(key, obj) { await put(key + '.json', JSON.stringify(obj)); },
+      async remove(key) {
+        await dir.removeEntry(key + '.json');
+        await dir.removeEntry(key + '.pic').catch(() => {});
+      },
+      /* the picture: a Blob in, an address an <img> can show out (or '') */
+      async writePic(key, blob) { await put(key + '.pic', blob); },
+      async pic(key) {
+        try { return URL.createObjectURL(await (await dir.getFileHandle(key + '.pic')).getFile()); }
+        catch (_) { return ''; }
+      },
+      async movePic(from, to) {
+        try {
+          const f = await (await dir.getFileHandle(from + '.pic')).getFile();
+          await put(to + '.pic', f);
+          await dir.removeEntry(from + '.pic');
+        } catch (_) {}
+      },
+    };
+  } catch (err) {
+    try { localStorage.getItem(PERSONA_LS); } catch (_) { return memoryPersonaStore('no storage in this frame'); }
+    const asDataURL = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
+    return {
+      kind: 'local',
+      why: (err && err.message) || 'no private file system',
+      async list() {
+        const out = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k || !k.startsWith(PERSONA_LS)) continue;
+          try {
+            const p = JSON.parse(localStorage.getItem(k));
+            out.push({ key: k.slice(PERSONA_LS.length), name: String(p.name || k.slice(PERSONA_LS.length)) });
+          } catch (_) {}
+        }
+        return out;
+      },
+      async read(key) {
+        const raw = localStorage.getItem(PERSONA_LS + key);
+        if (raw === null) throw new Error('not found');
+        return JSON.parse(raw);
+      },
+      async write(key, obj) { localStorage.setItem(PERSONA_LS + key, JSON.stringify(obj)); },
+      async remove(key) { localStorage.removeItem(PERSONA_LS + key); localStorage.removeItem(PERSONA_LS_PIC + key); },
+      async writePic(key, blob) { localStorage.setItem(PERSONA_LS_PIC + key, await asDataURL(blob)); },
+      async pic(key) { return localStorage.getItem(PERSONA_LS_PIC + key) || ''; },
+      async movePic(from, to) {
+        const v = localStorage.getItem(PERSONA_LS_PIC + from);
+        if (v === null) return;
+        localStorage.setItem(PERSONA_LS_PIC + to, v);
+        localStorage.removeItem(PERSONA_LS_PIC + from);
+      },
+    };
   }
 }
 
-document.getElementById('btn-preset-save').addEventListener('click', () => {
-  const id = shortGuid();
-  const name = (audioName && audioName !== 'test-tone' ? audioName.split('.')[0].slice(0, 12) : 'preset') + '_' + id;
-  const snap = snapshotPreset();
-  snap.id = id; snap.name = name;
-  localStorage.setItem(PRESET_KEY(id), JSON.stringify(snap));
-  const idx = readPresetIndex();
-  idx.unshift({ id, name, createdAt: snap.createdAt });
-  writePresetIndex(idx);
-  refreshPresetList();
-});
+const personaEl = {
+  name: document.getElementById('persona-name'),
+  save: document.getElementById('persona-save'),
+  list: document.getElementById('persona-list'),
+  all: document.getElementById('persona-export-all'),
+  file: document.getElementById('persona-file'),
+  msg: document.getElementById('persona-msg'),
+  store: document.getElementById('persona-store'),
+};
+let personaStore = null;
+let personaItems = [];
+let personaActive = '';        // key of the persona last saved or loaded
+let personaArmed = '';         // key a second "save" will replace
+let personaAskedToKeep = false;
+let personaPics = [];          // addresses made for the pictures on show, to be let go on the next listing
 
-document.getElementById('btn-preset-export-all').addEventListener('click', () => {
-  const idx = readPresetIndex();
-  const all = idx.map(e => {
-    try { return JSON.parse(localStorage.getItem(PRESET_KEY(e.id))); }
-    catch (_) { return null; }
-  }).filter(Boolean);
-  const blob = new Blob([JSON.stringify(all, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
+function personaSay(text, bad) {
+  personaEl.msg.textContent = text;
+  personaEl.msg.classList.toggle('bad', !!bad);
+}
+
+function downloadJSON(filename, data) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
   const a = document.createElement('a');
-  a.href = url; a.download = `wireface_presets_${Date.now()}.json`;
+  a.href = url; a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
+}
 
-document.getElementById('preset-file').addEventListener('change', async e => {
-  const f = e.target.files[0];
-  if (!f) return;
+/* a point of the scene, in CSS pixels of the window */
+function stagePoint(x, y, z) {
+  const w = engine.getRenderWidth(), h = engine.getRenderHeight();
+  const p = BABYLON.Vector3.Project(new BABYLON.Vector3(x, y, z), BABYLON.Matrix.Identity(), scene.getTransformMatrix(), camera.viewport.toGlobal(w, h));
+  return { x: p.x * canvas.clientWidth / w, y: p.y * canvas.clientHeight / h };
+}
+
+/* the face as it stands, as a small square picture: the stage cut to a
+   square around the face, whatever the zoom and wherever the panels have
+   left it. The face reaches from about y = 0.78 down to y = −1.40. */
+const FACE_MID_Y = -0.31, FACE_HEIGHT = 2.18, PIC_PX = 128;
+function capturePic() {
+  return new Promise(resolve => {
+    try {
+      scene.render();
+      const k = canvas.width / (canvas.clientWidth || 1);               // canvas pixels to a CSS pixel
+      const mid = stagePoint(0, FACE_MID_Y, 0);
+      const perUnit = canvas.clientHeight / (2 * camera.radius * Math.tan(camera.fov / 2));
+      const side = Math.min(canvas.height, canvas.width, FACE_HEIGHT * 1.14 * perUnit * k);
+      const sx = Math.max(0, Math.min(canvas.width - side, mid.x * k - side / 2));
+      const sy = Math.max(0, Math.min(canvas.height - side, mid.y * k - side / 2));
+      const c = document.createElement('canvas');
+      c.width = c.height = PIC_PX;
+      const g = c.getContext('2d');
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(canvas, sx, sy, side, side, 0, 0, PIC_PX, PIC_PX);
+      c.toBlob(b => resolve(b), 'image/webp', 0.82);
+    } catch (_) { resolve(null); }
+  });
+}
+async function keepPic(key) {
   try {
-    const text = await f.text();
-    const data = JSON.parse(text);
-    const arr = Array.isArray(data) ? data : [data];
-    const idx = readPresetIndex();
-    for (const p of arr) {
-      const id = shortGuid();
-      const name = (p.name || 'imported') + '_' + id;
-      p.id = id; p.name = name;
-      localStorage.setItem(PRESET_KEY(id), JSON.stringify(p));
-      idx.unshift({ id, name, createdAt: p.createdAt || new Date().toISOString() });
+    const blob = await capturePic();
+    if (blob && personaStore.writePic) await personaStore.writePic(key, blob);
+  } catch (_) { /* a persona without a picture is still a persona */ }
+}
+
+const PERSONA_ICON = {
+  rename: 'M4 20l1-5L16 4l4 4L9 19z',
+  export: 'M12 4v11M7 11l5 5 5-5M5 20h14',
+  delete: 'M6 6l12 12M18 6L6 18',
+};
+const PERSONA_BLANK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5c2-1.5 10-1.5 12 0 1 4 1 8-1 11-1.2 2-3 3.5-5 4-2-.5-3.8-2-5-4-2-3-2-7-1-11zM8.5 10h2M13.5 10h2M9.5 15.5c1.6.8 3.4.8 5 0"/></svg>';
+
+async function refreshPersonas() {
+  try { personaItems = await personaStore.list(); }
+  catch (e) { personaItems = []; personaSay('could not read the store: ' + e.message, true); }
+  personaItems.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
+  for (const u of personaPics) if (u.startsWith('blob:')) URL.revokeObjectURL(u);
+  personaPics = [];
+  personaEl.list.textContent = '';
+  for (const it of personaItems) personaEl.list.appendChild(personaTile(it));
+  personaEl.all.disabled = personaItems.length === 0;
+  personaEl.store.textContent = ({ opfs: 'opfs', local: 'local', memory: 'not kept' }[personaStore.kind] || 'site') + ' · ' + personaItems.length;
+}
+
+function personaTile(it) {
+  const tile = document.createElement('div');
+  tile.className = 'persona' + (it.key === personaActive ? ' active' : '');
+  tile.tabIndex = 0;
+  tile.setAttribute('role', 'button');
+  tile.title = 'load ' + it.name;
+  const blank = document.createElement('div');
+  blank.className = 'thumb';
+  blank.innerHTML = PERSONA_BLANK;
+  const name = document.createElement('span');
+  name.className = 'pname';
+  name.textContent = it.name;
+  const acts = document.createElement('span');
+  acts.className = 'acts';
+  const icon = what => {
+    const b = document.createElement('button');
+    b.className = 'pi ' + what;
+    b.title = what;
+    b.setAttribute('aria-label', what + ' ' + it.name);
+    b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + PERSONA_ICON[what] + '"/></svg>';
+    acts.appendChild(b);
+    return b;
+  };
+  const ren = icon('rename'), exp = icon('export'), del = icon('delete');
+  tile.append(blank, name, acts);
+
+  // the picture comes in after the tile is up
+  if (personaStore.pic) personaStore.pic(it.key).then(url => {
+    if (!url || !tile.isConnected) { if (url && url.startsWith('blob:')) URL.revokeObjectURL(url); return; }
+    personaPics.push(url);
+    const img = document.createElement('img');
+    img.className = 'thumb';
+    img.alt = '';
+    img.src = url;
+    blank.replaceWith(img);
+  }).catch(() => {});
+
+  tile.addEventListener('click', e => { if (!e.target.closest('.acts, .prename')) loadPersona(it.key); });
+  tile.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target === tile) loadPersona(it.key); });
+
+  ren.addEventListener('click', () => {
+    const inp = document.createElement('input');
+    inp.type = 'text'; inp.value = it.name; inp.maxLength = 40; inp.spellcheck = false;
+    inp.className = 'prename';
+    inp.setAttribute('aria-label', 'new name for ' + it.name);
+    name.replaceWith(inp);
+    inp.focus(); inp.select();
+    let done = false;
+    const finish = keep => {
+      if (done) return;
+      done = true;
+      const to = inp.value.trim();
+      if (keep && to && to !== it.name) renamePersona(it, to); else refreshPersonas();
+    };
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') finish(true); else if (e.key === 'Escape') finish(false);
+      e.stopPropagation();
+    });
+    inp.addEventListener('blur', () => finish(true));
+  });
+
+  exp.addEventListener('click', async () => {
+    try { downloadJSON('wireface_' + it.key + '.json', await personaStore.read(it.key)); }
+    catch (e) { personaSay('could not read “' + it.name + '”: ' + e.message, true); }
+  });
+
+  // delete asks once more, on the button itself
+  let sure = 0;
+  del.addEventListener('click', async () => {
+    if (!sure) {
+      del.classList.add('sure');
+      del.title = 'click again to delete';
+      personaSay('click × again to delete “' + it.name + '”', true);
+      sure = setTimeout(() => { sure = 0; del.classList.remove('sure'); del.title = 'delete'; }, 3000);
+      return;
     }
-    writePresetIndex(idx);
-    refreshPresetList();
-  } catch (err) {
-    console.warn('preset import failed', err);
+    clearTimeout(sure);
+    try {
+      await personaStore.remove(it.key);
+      if (personaActive === it.key) personaActive = '';
+      personaSay('deleted “' + it.name + '”');
+    } catch (e) { personaSay('could not delete: ' + e.message, true); }
+    refreshPersonas();
+  });
+  return tile;
+}
+
+async function savePersona() {
+  if (!personaStore) return;
+  let name = personaEl.name.value.trim();
+  if (!name) {
+    let n = 1;
+    while (personaItems.some(x => x.key === 'persona-' + n)) n++;
+    name = 'persona-' + n;
   }
-  e.target.value = '';
-});
-
-refreshPresetList();
-
-/* transport */
-document.getElementById('btn-play').addEventListener('click', () => {
-  const playBtn = document.getElementById('btn-play');
-  const isCurrentlyPlaying = isPlaying || trackPlaying;
-
-  if (isCurrentlyPlaying) {
-    // pause everything
-    if (isPlaying) { pausedAt = getPlaybackTime(); stopPlayback(); }
-    if (trackPlaying) trackPlaying = false;
-    playBtn.textContent = '▶ play';
+  const key = personaKey(name);
+  // saving over the persona being worked on is the point; over another one, ask once
+  if (key !== personaActive && personaArmed !== key && personaItems.some(x => x.key === key)) {
+    personaArmed = key;
+    setTimeout(() => { if (personaArmed === key) personaArmed = ''; }, 4000);
+    personaSay('“' + name + '” exists — save again to replace it', true);
     return;
   }
+  personaArmed = '';
+  const snap = snapshotPreset();
+  snap.name = name;
+  snap.savedAt = new Date().toISOString();
+  try {
+    await personaStore.write(key, snap);
+    await keepPic(key);
+    personaActive = key;
+    personaEl.name.value = name;
+    personaSay('saved “' + name + '”');
+    // ask the browser not to clear this site's files when the disk runs short
+    if (!personaAskedToKeep && personaStore.kind === 'opfs' && navigator.storage.persist) {
+      personaAskedToKeep = true;
+      navigator.storage.persist().catch(() => {});
+    }
+  } catch (e) { personaSay('could not save: ' + e.message, true); }
+  refreshPersonas();
+}
 
-  // start
-  const hasRealAudio = audioName !== 'test-tone';
-  if (hasRealAudio) {
-    startPlayback(pausedAt || 0);
-    if (importedTrack) playTrack();
-  } else if (importedTrack) {
-    playTrack();             // silent track playback
-  } else {
-    startPlayback(0);        // play the test tone so something demos
+async function loadPersona(key) {
+  try {
+    const p = await personaStore.read(key);
+    if (!p || !p.renderConfig) throw new Error('not a persona');
+    applyPreset(p);
+    personaActive = key;
+    personaEl.name.value = p.name || key;
+    personaSay('loaded “' + (p.name || key) + '”');
+    // one brought in from a file has no picture until it has been on the stage
+    if (personaStore.pic && !(await personaStore.pic(key))) {
+      setTimeout(async () => { if (personaActive === key) { await keepPic(key); refreshPersonas(); } }, 700);
+    }
+  } catch (e) { personaSay('could not load: ' + e.message, true); }
+  refreshPersonas();
+}
+
+async function renamePersona(it, to) {
+  const key = personaKey(to);
+  try {
+    if (key !== it.key && personaItems.some(x => x.key === key)) {
+      personaSay('“' + to + '” is taken', true);
+    } else {
+      const p = await personaStore.read(it.key);
+      p.name = to;
+      await personaStore.write(key, p);
+      if (key !== it.key) {
+        if (personaStore.movePic) await personaStore.movePic(it.key, key);
+        await personaStore.remove(it.key);
+      }
+      if (personaActive === it.key) { personaActive = key; personaEl.name.value = to; }
+      personaSay('renamed to “' + to + '”');
+    }
+  } catch (e) { personaSay('could not rename: ' + e.message, true); }
+  refreshPersonas();
+}
+
+personaEl.save.addEventListener('click', savePersona);
+personaEl.name.addEventListener('keydown', e => { if (e.key === 'Enter') savePersona(); });
+document.getElementById('persona-import').addEventListener('click', () => personaEl.file.click());
+
+personaEl.all.addEventListener('click', async () => {
+  const all = [];
+  for (const it of personaItems) {
+    try { all.push(await personaStore.read(it.key)); } catch (_) {}
   }
-  playBtn.textContent = '⏸ pause';
+  if (all.length) downloadJSON('wireface_personas.json', all);
 });
 
-document.getElementById('btn-stop').addEventListener('click', () => {
-  stopPlayback();
-  trackPlaying = false;
-  pausedAt = 0;
+/* import takes a persona, a list of them, or presets saved by older editors */
+personaEl.file.addEventListener('change', async e => {
+  if (!personaStore) return;
+  const taken = new Set(personaItems.map(x => x.key));
+  let made = 0, skipped = 0;
+  for (const f of e.target.files) {
+    try {
+      const data = JSON.parse(await f.text());
+      for (const p of (Array.isArray(data) ? data : [data])) {
+        if (!p || !p.renderConfig) { skipped++; continue; }
+        const base = String(p.name || f.name.replace(/\.json$/i, '')).trim().slice(0, 40) || 'imported';
+        let name = base;
+        for (let i = 2; taken.has(personaKey(name)); i++) name = base + '-' + i;
+        p.name = name;
+        await personaStore.write(personaKey(name), p);
+        taken.add(personaKey(name));
+        made++;
+      }
+    } catch (_) { skipped++; }
+  }
+  e.target.value = '';
+  await refreshPersonas();
+  personaSay('imported ' + made + (skipped ? ' · skipped ' + skipped + ' that could not be read as a persona' : ''), !made);
 });
 
-/* timeline scrub */
-const timeline = document.getElementById('timeline');
-timeline.addEventListener('click', e => {
-  const r = timeline.getBoundingClientRect();
-  const t = (e.clientX - r.left) / r.width;
-  const dur = audioDuration || (importedTrack ? importedTrack.duration_ms / 1000 : 0);
-  if (dur === 0) return;
-  pausedAt = t * dur;
-  if (isPlaying) {
-    stopPlayback();
-    startPlayback(pausedAt);
-    document.getElementById('btn-play').textContent = '⏸ pause';
+/* presets the older editor kept in localStorage are copied in once; the
+   originals are left where they are */
+async function adoptOldPresets() {
+  let n = 0;
+  try {
+    if (localStorage.getItem('wireface_presets_adopted')) return 0;
+    const index = JSON.parse(localStorage.getItem('wireface_preset_index') || '[]');
+    const taken = new Set((await personaStore.list()).map(x => x.key));
+    for (const entry of index) {
+      const raw = localStorage.getItem('wireface_preset_' + entry.id);
+      if (!raw) continue;
+      const p = JSON.parse(raw);
+      if (!p || !p.renderConfig) continue;
+      p.name = String(p.name || entry.name || 'preset');
+      const key = personaKey(p.name);
+      if (taken.has(key)) continue;
+      await personaStore.write(key, p);
+      taken.add(key);
+      n++;
+    }
+    localStorage.setItem('wireface_presets_adopted', '1');
+  } catch (_) {}
+  return n;
+}
+
+/* The faces that come with the library are put in the list the first time the
+   editor opens, each with its picture: every one is set on the stage for a
+   frame, unseen, and the stage is then put back as it was. Once only, so one
+   that is deleted stays deleted. */
+const BUNDLED = ['asset-8pgwi9', 'asset-kln33e', 'asset-th5rha', 'asset-ydr7de'];
+const hostBundled = (window.WIREFACE_EDITOR_HOST || {}).bundled || {};
+const bundledBase = typeof hostBundled.base === 'string' ? hostBundled.base : 'presets/';
+const bundledFaces = Array.isArray(hostBundled.faces) ? hostBundled.faces.map(String) : BUNDLED;
+/* the face an embedding page wants on the stage when the editor opens */
+async function openHostFace() {
+  if (!hostBundled.open) return;
+  try {
+    const r = await fetch(bundledBase + hostBundled.open + '.json');
+    if (!r.ok) return;
+    const d = await r.json(), one = Array.isArray(d) ? d[0] : d;
+    if (!one || !one.renderConfig) return;
+    applyPreset(one);
+    const key = personaKey(String(one.name || one.id || 'face'));
+    if (personaItems.some(x => x.key === key)) { personaActive = key; personaEl.name.value = one.name || key; }
+  } catch (_) {}
+}
+async function seedBundled() {
+  let n = 0;
+  try {
+    if (await storeFlag('bundled_seeded')) return 0;
+    const docs = [];
+    for (const id of bundledFaces) {
+      const r = await fetch(bundledBase + id + '.json');
+      if (!r.ok) throw new Error('no ' + id);
+      const d = await r.json();
+      const one = Array.isArray(d) ? d[0] : d;
+      if (one && one.renderConfig) docs.push(one);
+    }
+    const taken = new Set((await personaStore.list()).map(x => x.key));
+    const before = snapshotPreset();
+    const frame = () => new Promise(r => requestAnimationFrame(() => r()));
+    canvas.style.opacity = '0';
+    try {
+      for (const d of docs) {
+        d.name = String(d.name || d.id || 'face');
+        const key = personaKey(d.name);
+        if (taken.has(key)) continue;
+        await personaStore.write(key, d);
+        taken.add(key);
+        n++;
+        applyPreset(d);
+        await frame(); await frame();
+        await keepPic(key);
+      }
+    } finally {
+      if (n) { applyPreset(before); await frame(); }
+      canvas.style.opacity = '';
+    }
+    await storeFlag('bundled_seeded', true);
+  } catch (_) { /* opened from a file, or offline: the list starts empty and this is tried again next time */ }
+  return n;
+}
+
+(async () => {
+  personaStore = await openPersonaStore();
+  const adopted = await adoptOldPresets();
+  const seeded = await seedBundled();
+  await refreshPersonas();
+  await openHostFace();
+  if (personaActive) await refreshPersonas();
+  personaEl.save.disabled = false;
+  personaEl.store.title = personaStore.kind === 'opfs'
+    ? 'Kept as files in this browser’s private file system (OPFS) for this address. Export to move one elsewhere.'
+    : personaStore.kind === 'memory' ? 'This frame has no storage: personas last until the page is closed. Export to keep one.'
+    : personaStore.kind !== 'local' ? 'Kept by the site this editor is part of.'
+    : 'This browser offers no private file system here (' + personaStore.why + '), so personas are kept in localStorage.';
+  personaSay(adopted ? 'brought in ' + adopted + ' preset' + (adopted === 1 ? '' : 's') + ' from the older editor'
+    : seeded ? 'the ' + seeded + ' faces that come with wireface · click one'
+    : personaStore.kind === 'opfs' ? 'kept in this browser · export to move one'
+    : personaStore.kind === 'memory' ? 'no storage here · export to keep one'
+    : personaStore.kind !== 'local' ? 'kept by this site · export to move one'
+    : 'no private file system here · kept in localStorage');
+})();
+
+/* ─── the player ─────────────────────────────────────────────────────────
+   The sound as a waveform; click or drag on it to move through the sound.
+   Under it: load · back to the start · play/pause · loop · sound on/off,
+   the four views, and the switches for the controls and full screen.
+   Space plays and pauses, ← → move 5 s, Home goes to the start, M turns the
+   sound off and on, L shows and hides every control, F goes full screen,
+   T changes between light and dark. With the controls hidden the player
+   steps aside once the pointer rests and comes back when it moves. */
+const btnPlay = document.getElementById('btn-play');
+const btnMute = document.getElementById('btn-mute');
+const btnControls = document.getElementById('btn-controls');
+const btnFull = document.getElementById('btn-full');
+const btnTheme = document.getElementById('btn-theme');
+const barEl = document.getElementById('bar');
+const timelineEl = document.getElementById('timeline');
+const waveEl = document.getElementById('wave');
+const playheadEl = document.getElementById('playhead');
+const hoverEl = document.getElementById('hoverhead');
+const tCurEl = document.getElementById('t-cur');
+const tTotEl = document.getElementById('t-tot');
+const audioNameEl = document.getElementById('audio-name');
+
+function syncPlayUI() {
+  const on = transportPlaying() || scrubResume;      // a sound waiting on a drag is still playing, as far as the button goes
+  btnPlay.classList.toggle('on', on);
+  btnPlay.setAttribute('aria-pressed', String(on));
+  waveDirty = true;
+  updateTransportUI();
+}
+
+/* a sound has been loaded (or the test tone built) */
+function audioLoaded() {
+  const tone = audioName === 'test-tone';
+  audioNameEl.textContent = tone ? 'built-in test tone' : audioName;
+  audioNameEl.title = tone ? 'No sound loaded: the built-in test tone plays' : audioName + ' · ' + audioDuration.toFixed(2) + ' s';
+  waveDirty = true;
+  updateTransportUI();
+}
+
+btnPlay.addEventListener('click', () => {
+  if (scrubHeld && scrubResume) { scrubResume = false; setStatus('idle', 'paused'); syncPlayUI(); return; }   // Space in the middle of a drag: stay paused when it is let go
+  if (transportPlaying()) transportPause(); else transportPlay();
+});
+document.getElementById('btn-stop').addEventListener('click', () => { if (transportPlaying()) transportSeek(0); else transportStop(); });
+
+/* the waveform: one thin bar every three pixels, bright up to the place */
+let waveInk = '', wavePlayed = -1;
+function drawWave() {
+  const r = waveEl.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const W = Math.round(r.width * dpr), H = Math.round(r.height * dpr);
+  const step = 3 * dpr, n = Math.max(1, Math.floor(W / step));
+  const dur = transportDuration();
+  const played = dur > 0 ? Math.floor(transportTime() / dur * n) : 0;
+  if (!waveDirty && played === wavePlayed && waveEl.width === W && waveEl.height === H) return;
+  waveDirty = false;
+  wavePlayed = played;
+  if (waveEl.width !== W || waveEl.height !== H) { waveEl.width = W; waveEl.height = H; }
+  waveInk = getComputedStyle(document.body).getPropertyValue('--ink').trim() || '255, 255, 255';
+  const g = waveEl.getContext('2d');
+  g.clearRect(0, 0, W, H);
+  const P = silentTrack() ? null : wavePeaks;              // a track with no sound has no waveform
+  const bw = Math.max(1, Math.round(1.4 * dpr)), mid = H / 2, room = H - 4 * dpr;
+  for (let pass = 0; pass < 2; pass++) {
+    g.fillStyle = 'rgba(' + waveInk + ', ' + (pass ? 0.3 : 0.92) + ')';
+    const from = pass ? played : 0, to = pass ? n : played;
+    for (let i = from; i < to; i++) {
+      let pk = 0;
+      if (P) {
+        const a = Math.floor(i / n * P.length), b = Math.max(a + 1, Math.floor((i + 1) / n * P.length));
+        for (let k = a; k < b; k++) if (P[k] > pk) pk = P[k];
+      }
+      const h = Math.max(dpr, pk * room);
+      g.fillRect(i * step, mid - h / 2, bw, h);
+    }
   }
+}
+
+function updateTransportUI() {
+  const dur = transportDuration(), cur = transportTime();
+  tCurEl.textContent = formatTime(cur * 1000);
+  tTotEl.textContent = formatTime(dur * 1000);
+  playheadEl.style.left = (dur > 0 ? Math.min(100, cur / dur * 100) : 0) + '%';
+  timelineEl.setAttribute('aria-valuemax', dur.toFixed(1));
+  timelineEl.setAttribute('aria-valuenow', cur.toFixed(1));
+  drawWave();
+}
+
+/* The waveform, as a player's timeline. A click moves the place: a playing
+   sound goes on from there at once, a paused one stays paused with the face
+   showing that place. Pressed and moved, the sound waits and the face shows
+   each place the pointer passes; let go, a sound that was playing goes on
+   from where the pointer is. */
+{
+  const timeAt = x => {
+    const r = timelineEl.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (x - r.left) / r.width)) * transportDuration();
+  };
+  let downX = 0, moved = false;
+  timelineEl.addEventListener('pointerdown', e => {
+    if (e.button) return;
+    scrubHeld = true;
+    moved = false;
+    downX = e.clientX;
+    timelineEl.setPointerCapture(e.pointerId);
+    transportSeek(timeAt(e.clientX));
+  });
+  timelineEl.addEventListener('pointermove', e => {
+    const r = timelineEl.getBoundingClientRect(), t = timeAt(e.clientX);
+    hoverEl.style.left = Math.max(0, Math.min(r.width, e.clientX - r.left)) + 'px';
+    hoverEl.firstElementChild.textContent = formatTime(t * 1000);
+    if (!scrubHeld) return;
+    if (!moved && Math.abs(e.clientX - downX) < 3) return;      // a click with a shaky hand is still a click
+    moved = true;
+    if (transportPlaying()) { scrubResume = true; transportPause(true); }
+    transportSeek(t);
+  });
+  const end = () => {
+    if (!scrubHeld) return;
+    scrubHeld = false;
+    if (scrubResume) { scrubResume = false; transportPlay(); }
+    syncPlayUI();
+  };
+  timelineEl.addEventListener('pointerup', end);
+  timelineEl.addEventListener('pointercancel', end);
+}
+
+/* move by a few seconds, from the keys */
+function nudge(seconds) {
+  const dur = transportDuration();
+  if (!(dur > 0)) return;
+  let t = transportTime() + seconds;
+  if (renderConfig.loopAudio) t = ((t % dur) + dur) % dur;
+  transportSeek(t);
+}
+
+/* a sound dropped anywhere on the page is loaded */
+async function loadSound(file) {
+  if (!file) return;
+  try { await loadAudioFile(file); }
+  catch (_) {
+    audioNameEl.textContent = 'could not read “' + file.name + '” as sound';
+    setStatus('idle', 'not a sound this browser can read');
+  }
+}
+{
+  let depth = 0;
+  const hasFile = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  window.addEventListener('dragenter', e => { if (!hasFile(e)) return; depth++; document.body.classList.add('dropping'); });
+  window.addEventListener('dragleave', e => { if (!hasFile(e)) return; if (--depth <= 0) { depth = 0; document.body.classList.remove('dropping'); } });
+  window.addEventListener('dragover', e => { if (hasFile(e)) e.preventDefault(); });
+  window.addEventListener('drop', e => {
+    if (!hasFile(e)) return;
+    e.preventDefault();
+    depth = 0;
+    document.body.classList.remove('dropping');
+    const f = [...e.dataTransfer.files].find(x => /^audio\//.test(x.type) || /\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i.test(x.name));
+    if (f) loadSound(f);
+  });
+}
+
+btnMute.addEventListener('click', () => {
+  muted = !muted;
+  if (outGain) outGain.gain.setTargetAtTime(muted ? 0 : 1, audioCtx.currentTime, 0.01);
+  btnMute.classList.toggle('on', muted);
+  btnMute.setAttribute('aria-pressed', String(muted));
+});
+
+/* ─── panels and their icons ─────────────────────────────────────────────
+   Every panel has an icon on its own edge: left and right in a rail, the
+   read-outs at the top, the channel strip in the player. The icon opens the
+   panel and puts it away; so does the – in the panel's corner. Which are
+   open is remembered in this browser. */
+const PANEL_ICON = {
+  personas: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20c1-4 4-5.5 7.5-5.5s6.5 1.5 7.5 5.5',
+  lip:      'M4 14v-4M8 17V7M12 15V9M16 19V5M20 14v-4',
+  track:    'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
+  mesh:     'M4 5h16v14H4zM4 12h16M12 5v14M4 5l8 7M12 12l8 7M12 5l8 7M4 12l8 7',
+  mouth:    'M3 12c3-4 6-5 9-3 3-2 6-1 9 3-3 4.5-6 6-9 6s-6-1.5-9-6zM3 12h18',
+  eyes:     'M2.5 12c2.5-4 5.5-6 9.5-6s7 2 9.5 6c-2.5 4-5.5 6-9.5 6s-7-2-9.5-6zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
+  jaw:      'M5 4v6c0 5 3 9 7 10 4-1 7-5 7-10V4M9 13h6',
+  overlay:  'M12 4l8 4-8 4-8-4zM4 12l8 4 8-4M4 16l8 4 8-4',
+  style:    'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 4v16M12 8h6.9M12 12h8M12 16h6.9',
+  colours:  'M12 3.5c3.5 4 6 7 6 10a6 6 0 0 1-12 0c0-3 2.5-6 6-10z',
+  moods:    'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM8.5 14c1 1.5 2.2 2 3.5 2s2.5-.5 3.5-2M9 10h.01M15 10h.01',
+  channels: 'M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM12 5v5M4 21h16',
+  stats:    'M3 12h4l2.5-6 4 12 2.5-6H21',
+};
+const UI_KEY = 'wireface_editor_ui';
+const uiState = (() => {
+  try { const s = JSON.parse(localStorage.getItem(UI_KEY)); if (s && typeof s === 'object') return s; } catch (_) {}
+  return {};
+})();
+if (!uiState.open || typeof uiState.open !== 'object') uiState.open = {};
+const saveUI = () => { try { localStorage.setItem(UI_KEY, JSON.stringify(uiState)); } catch (_) {} };
+
+const panels = {};      // id → { el, btn, edge, title }
+const railLeft = document.getElementById('rail-left'), railRight = document.getElementById('rail-right');
+
+function setPanel(id, open, quiet) {
+  const p = panels[id];
+  if (!p) return;
+  p.el.hidden = !open;
+  p.btn.classList.toggle('on', open);
+  p.btn.setAttribute('aria-expanded', String(open));
+  p.btn.title = p.title + (open ? ' — put away' : ' — open');
+  uiState.open[id] = open;
+  if (!quiet) { saveUI(); layoutStage(); }
+}
+
+document.querySelectorAll('[data-panel]').forEach(el => {
+  const id = el.dataset.panel, edge = el.dataset.edge, title = el.dataset.title || id;
+  const btn = document.createElement('button');
+  btn.className = 'ico';
+  btn.dataset.open = id;
+  btn.setAttribute('aria-label', title);
+  btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + PANEL_ICON[id] + '"/></svg>';
+  btn.addEventListener('click', () => setPanel(id, el.hidden));
+  if (edge === 'left') railLeft.appendChild(btn);
+  else if (edge === 'right') railRight.appendChild(btn);
+  else if (edge === 'top') document.getElementById('top-end').prepend(btn);
+  else document.getElementById('bar-end').appendChild(btn);
+  const h3 = el.querySelector('h3');
+  if (h3) {
+    const min = document.createElement('button');
+    min.className = 'hbtn min';
+    min.title = 'Put away — its icon on the edge brings it back';
+    min.setAttribute('aria-label', 'put away ' + title);
+    min.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg>';
+    min.addEventListener('click', () => setPanel(id, false));
+    h3.appendChild(min);
+  }
+  panels[id] = { el, btn, edge, title };
+  setPanel(id, id in uiState.open ? !!uiState.open[id] : !el.hasAttribute('data-closed'), true);
+});
+
+/* each side rail ends with one switch for the whole side */
+for (const [side, rail, d] of [['left', railLeft, 'M11 7l-5 5 5 5M18 7l-5 5 5 5'], ['right', railRight, 'M13 7l5 5-5 5M6 7l5 5-5 5']]) {
+  const gap = document.createElement('span');
+  gap.className = 'gap';
+  const all = document.createElement('button');
+  all.className = 'ico';
+  all.dataset.side = side;
+  all.title = 'Put away, or open, every panel on this side';
+  all.setAttribute('aria-label', 'every panel on the ' + side);
+  all.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + d + '"/></svg>';
+  all.addEventListener('click', () => {
+    const ids = Object.keys(panels).filter(id => panels[id].edge === side);
+    const anyOpen = ids.some(id => !panels[id].el.hidden);
+    for (const id of ids) setPanel(id, !anyOpen, true);
+    saveUI();
+    layoutStage();
+  });
+  rail.append(gap, all);
+}
+
+/* The room the panels leave. The player and the channel strip take its
+   width; the face moves to its middle (the render loop glides it there). */
+let stageShift = 0, stageShiftNow = 0;      // how far right of the window's middle the face belongs, in CSS pixels
+let stageLift = 0, stageLiftNow = 0;        // …and how far above it
+const STAGE_SIGN = 1;                       // a positive camera offset moves the picture to the right
+const STAGE_SIGN_Y = 1;                     // …and up
+let layoutQueued = false;
+function layoutStage() {
+  layoutQueued = false;
+  const W = window.innerWidth, root = document.documentElement.style;
+  const bare = document.body.classList.contains('bare'), narrow = W < 900;
+  let l = 0, r = W;
+  if (!bare && !narrow) {
+    l = railLeft.getBoundingClientRect().right;
+    r = railRight.getBoundingClientRect().left;
+    for (const id in panels) {
+      const p = panels[id];
+      if (p.el.hidden || (p.edge !== 'left' && p.edge !== 'right')) continue;
+      const b = p.el.getBoundingClientRect();
+      if (!b.width) continue;
+      if (p.edge === 'left') l = Math.max(l, b.right); else r = Math.min(r, b.left);
+    }
+  }
+  const pad = bare ? 24 : 10;
+  root.setProperty('--deck-l', Math.round(l + pad) + 'px');
+  root.setProperty('--deck-r', Math.round(W - r + pad) + 'px');
+  document.body.classList.toggle('narrow', narrow);
+  if (narrow) root.setProperty('--deck-h', Math.round(document.getElementById('deck').getBoundingClientRect().height + 16) + 'px');
+  stageShift = (l + r) / 2 - W / 2;
+  /* …and between the top line and the channel strip (or the player, with the strip put away) */
+  const H = window.innerHeight;
+  let top = 0, bottom = H;
+  if (!bare) {
+    top = document.getElementById('top').getBoundingClientRect().bottom;
+    const strip = panels.channels && !panels.channels.el.hidden ? panels.channels.el : barEl;
+    bottom = Math.min(H, strip.getBoundingClientRect().top);
+  }
+  stageLift = H / 2 - (top + bottom) / 2;
+  waveDirty = true;
+}
+const queueLayout = () => { if (!layoutQueued) { layoutQueued = true; requestAnimationFrame(layoutStage); } };
+if (window.ResizeObserver) {
+  const ro = new ResizeObserver(queueLayout);
+  for (const id in panels) ro.observe(panels[id].el);
+  ro.observe(document.getElementById('left'));
+  ro.observe(document.getElementById('right'));
+  ro.observe(document.getElementById('deck'));
+}
+window.addEventListener('resize', queueLayout);
+layoutStage();
+stageShiftNow = stageShift;
+stageLiftNow = stageLift;
+
+/* ─── light and dark ─────────────────────────────────────────────────────
+   The theme is the panels'. A face still in the stock colours of the other
+   theme changes with the page, so a new face in the light theme is dark
+   lines on a light stage; a face with colours of its own keeps them. */
+const STAGE_STOCK = {
+  dark:  { baseColor: '#ffffff', fadeColor: '#000000', backgroundColor: '#000000', lineColor: '#ffffff', pupilColor: '#ffffff', irisColor: '#000000', browColor: '#ffffff' },
+  light: { baseColor: '#16161a', fadeColor: '#f4f3ee', backgroundColor: '#f4f3ee', lineColor: '#16161a', pupilColor: '#16161a', irisColor: '#f4f3ee', browColor: '#16161a' },
+};
+const STAGE_WIRE = {
+  baseColor: ['color-base', applyBaseColor], fadeColor: ['color-fade', applyFadeColor], backgroundColor: ['color-bg', applyBackgroundColor],
+  lineColor: ['color-line', applyLineColor], pupilColor: ['color-pupil', applyPupilColor], irisColor: ['color-iris', applyIrisColor], browColor: ['color-brow', applyBrowColor],
+};
+const STAGE_FEATURE = { mouthColor: ['color-mouth', applyMouthColor], eyeColor: ['color-eye', applyEyeColor], noseColor: ['color-nose', applyNoseColor] };
+function faceIsStock(theme) {
+  const s = STAGE_STOCK[theme], same = (a, b) => String(a).toLowerCase() === b;
+  return Object.keys(s).every(k => same(renderConfig[k], s[k]))
+    && Object.keys(STAGE_FEATURE).every(k => !renderConfig[k] || same(renderConfig[k], s.lineColor));
+}
+function setTheme(theme) {
+  theme = theme === 'light' ? 'light' : 'dark';
+  const other = theme === 'light' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = theme;
+  btnTheme.setAttribute('aria-pressed', String(theme === 'light'));
+  btnTheme.title = (theme === 'light' ? 'Dark' : 'Light') + ' (T)';
+  if (faceIsStock(other)) {
+    const s = STAGE_STOCK[theme];
+    for (const k in STAGE_WIRE) { const [id, fn] = STAGE_WIRE[k]; document.getElementById(id).value = s[k]; fn(s[k]); }
+    for (const k in STAGE_FEATURE) { const [id, fn] = STAGE_FEATURE[k]; document.getElementById(id).value = s.lineColor; fn(s.lineColor); }
+  }
+  uiState.theme = theme;
+  saveUI();
+  waveDirty = true;
+}
+btnTheme.addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'));
+setTheme(uiState.theme === 'light' ? 'light' : 'dark');
+
+/* ─── controls hidden, full screen, keys ─── */
+let barTimer = 0;
+function wakeBar() {
+  document.body.classList.remove('idle');
+  clearTimeout(barTimer);
+  if (!document.body.classList.contains('bare')) return;
+  barTimer = setTimeout(function rest() {
+    if (barEl.matches(':hover')) { barTimer = setTimeout(rest, 1500); return; }
+    document.body.classList.add('idle');
+  }, 2600);
+}
+for (const ev of ['pointermove', 'pointerdown', 'keydown']) window.addEventListener(ev, wakeBar, { passive: true });
+
+function setControls(show) {
+  document.body.classList.toggle('bare', !show);
+  btnControls.classList.toggle('on', show);
+  btnControls.setAttribute('aria-pressed', String(show));
+  layoutStage();
+  wakeBar();
+}
+btnControls.addEventListener('click', () => setControls(document.body.classList.contains('bare')));
+
+/* full screen is the browser's, on the whole page, so the controls come
+   along and L still hides them. Where a browser has no full screen (an
+   iPhone), the button hides the controls instead: the face already fills
+   the window. */
+const fsRoot = document.documentElement;
+const canFull = !!((fsRoot.requestFullscreen || fsRoot.webkitRequestFullscreen) && (document.fullscreenEnabled || document.webkitFullscreenEnabled));
+let filling = false;
+const isFull = () => (canFull ? !!(document.fullscreenElement || document.webkitFullscreenElement) : filling);
+function fullChanged() {
+  const on = isFull();
+  btnFull.classList.toggle('on', on);
+  btnFull.setAttribute('aria-pressed', String(on));
+  btnFull.title = (on ? 'Leave full screen' : 'Full screen') + ' (F)';
+  engine.resize();
+  queueLayout();
+}
+function toggleFull() {
+  if (!canFull) { filling = !filling; setControls(!filling); fullChanged(); return; }
+  if (isFull()) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
+  const asked = (fsRoot.requestFullscreen || fsRoot.webkitRequestFullscreen).call(fsRoot);
+  if (asked && asked.catch) asked.catch(() => {});
+}
+btnFull.addEventListener('click', toggleFull);
+document.addEventListener('fullscreenchange', fullChanged);
+document.addEventListener('webkitfullscreenchange', fullChanged);
+
+window.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const t = e.target, tag = t && t.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
+  const k = e.key.toLowerCase();
+  if (k === 'f') toggleFull();
+  else if (k === 'l') btnControls.click();
+  else if (k === 'm') btnMute.click();
+  else if (k === 't') btnTheme.click();
+  else if (k === ' ' && tag !== 'BUTTON') { e.preventDefault(); btnPlay.click(); }
+  else if (tag === 'CANVAS') return;                       // the arrow keys on the stage turn the camera
+  else if (k === 'arrowleft' || k === 'arrowright') { e.preventDefault(); nudge((k === 'arrowleft' ? -1 : 1) * (e.shiftKey ? 1 : 5)); }
+  else if (k === 'home') { e.preventDefault(); transportSeek(0); }
 });
 
 /* recording */
@@ -3068,9 +4695,12 @@ document.getElementById('btn-record').addEventListener('click', () => {
 document.getElementById('btn-export').addEventListener('click', exportTrack);
 document.getElementById('btn-clear').addEventListener('click', () => {
   captureBuffer = [];
+  if (trackPlaying && !isPlaying) transportStop();
+  trackPlaying = false;
   importedTrack = null;
   document.getElementById('track-info').textContent = 'no track recorded';
   document.getElementById('btn-export').disabled = true;
+  syncPlayUI();
 });
 
 /* status helpers */
@@ -3108,12 +4738,13 @@ engine.runRenderLoop(() => {
     /* live audio analysis */
     if (isPlaying) analyzeAudioFrame();
 
-    /* track playback driving */
+    /* track playback driving — on the sound's clock when there is a sound */
     if (trackPlaying && importedTrack) {
-      const t = now - trackPlayStart;
-      if (t > importedTrack.duration_ms) {
-        trackPlaying = false;
-        setStatus('idle', 'idle');
+      const t = transportTime() * 1000;
+      if (!isPlaying && t >= importedTrack.duration_ms) {
+        // a track with no sound of its own has run out
+        if (renderConfig.loopAudio) trackPlayStart = now;
+        else transportStop();
       } else {
         evalTrack(t);
       }
@@ -3131,6 +4762,16 @@ engine.runRenderLoop(() => {
     /* orbit mode */
     if (orbiting) camera.alpha += dt * 0.3;
 
+    /* the face keeps to the middle of the room the panels leave */
+    {
+      const glide = 1 - Math.exp(-dt * 9);
+      stageShiftNow += (stageShift - stageShiftNow) * glide;
+      stageLiftNow += (stageLift - stageLiftNow) * glide;
+      const perPx = (2 * camera.radius * Math.tan(camera.fov / 2)) / (canvas.clientHeight || 1);
+      camera.targetScreenOffset.x = STAGE_SIGN * stageShiftNow * perPx;
+      camera.targetScreenOffset.y = STAGE_SIGN_Y * stageLiftNow * perPx;
+    }
+
     /* recording */
     captureFrame();
 
@@ -3139,8 +4780,7 @@ engine.runRenderLoop(() => {
 
     /* UI updates — throttled */
     frameNum++;
-    if (frameNum % 2 === 0) updateChannelUI();
-    if (frameNum % 8 === 0) updateTransportUI();
+    if (frameNum % 2 === 0) { updateChannelUI(); updateTransportUI(); }
 
     /* fps */
     fpsCount++;
@@ -3163,30 +4803,28 @@ function updateChannelUI() {
   let active = 0;
   for (const ch of CHANNEL_NAMES) {
     const v = state[ch];
-    const range = CHANNELS[ch].range;
-    const t = (v - range[0]) / (range[1] - range[0]);
+    if (Math.abs(v - CHANNELS[ch].def) > 0.05) active++;
     const r = chanRefs[ch];
     if (!r) continue;
-    r.fill.style.width = (t * 100).toFixed(1) + '%';
-    r.val.textContent = v.toFixed(2);
-    const isActive = Math.abs(v - CHANNELS[ch].def) > 0.05;
-    r.bar.classList.toggle('active', isActive);
-    if (isActive) active++;
+    // 24 steps of brightness; the style is only written when the step changes
+    const q = Math.round(Math.min(1, Math.abs(v)) * 24) * (v < 0 ? -1 : 1);
+    if (q === r.q) continue;
+    r.q = q;
+    const t = Math.abs(q) / 24;
+    r.led.style.opacity = (0.14 + 0.86 * t).toFixed(2);
+    r.led.style.boxShadow = t > 0.1 ? '0 0 ' + (1 + 5 * t).toFixed(1) + 'px currentColor' : 'none';
+    r.led.classList.toggle('neg', q < 0);
   }
   document.getElementById('coord-active').textContent = String(active).padStart(2, '0');
-}
-
-function updateTransportUI() {
-  const dur = audioDuration || (importedTrack ? importedTrack.duration_ms / 1000 : 0);
-  let cur = 0;
-  if (isPlaying) cur = getPlaybackTime();
-  else if (trackPlaying) cur = (performance.now() - trackPlayStart) / 1000;
-  else cur = pausedAt;
-  document.getElementById('t-cur').textContent = formatTime(cur * 1000);
-  if (dur > 0) {
-    const pct = Math.min(100, (cur / dur) * 100);
-    document.getElementById('progress').style.width = pct + '%';
-    document.getElementById('playhead').style.left = pct + '%';
+  if (chanShown) showChan(chanShown);
+  // the band LEDs: what each band holds this frame, or at the place on show
+  for (const b of LIP_BANDS) {
+    const r = bandLeds[b];
+    const q = (isPlaying || placeShown) && !bandMute[b] ? Math.round(Math.min(1, lipBandLevel[b] * 1.5) * 16) : 0;
+    if (q === r.q) continue;
+    r.q = q;
+    r.el.style.opacity = (0.14 + 0.86 * q / 16).toFixed(2);
+    r.el.style.boxShadow = q > 2 ? '0 0 ' + (1 + 5 * q / 16).toFixed(1) + 'px var(--accent)' : 'none';
   }
 }
 
@@ -3194,10 +4832,13 @@ window.addEventListener('resize', () => engine.resize());
 
 /* boot */
 buildTestTone();  // make sure transport has *something* to play
-setStatus('idle', 'idle · drag a face channel to lock');
+setStatus('idle', 'idle');
 
 /* expose for debugging */
-window.WIREFACE = { state, stateTarget, CHANNELS, VISEME_PARAMS, captureBuffer, scene, camera };
+window.WIREFACE = { state, stateTarget, CHANNELS, VISEME_PARAMS, captureBuffer, scene, camera,
+  channelGains, renderConfig, lipSync, updateFace, faceRoot, mouthLipPaths, positions: () => _posBuf,
+  transport: { playing: transportPlaying, time: transportTime, duration: transportDuration }, bandMute, stagePoint, panels,
+  audio: () => ({ ctx: audioCtx, out: outGain, heard, buffer: audioBuffer }) };
 
 }  // end bootWireface
 </script>
