@@ -10,8 +10,11 @@
 
 **A drop-in lipsync renderer for stylized character profiles — no rigged avatar, no ML inference, no server roundtrip.** wireface analyses voice or TTS audio in the browser and drives a wireframe face mesh through **30 expression channels** — 15 visemes from the [Oculus Lipsync](https://developer.oculus.com/documentation/native/audio-ovrlipsync-viseme-reference/) phoneme alphabet plus 15 [ARKit-style](https://developer.apple.com/documentation/arkit/arfaceanchor/blendshapelocation) face blendshapes (jaw, lips, blinks, eye gaze, squint, brows, nose, head rotation). Each character is one JSON preset — mesh resolution, colors, depth fade, glow, mood weights, channel gains — saved from the bundled editor and replayed by a single JS file. One canvas, one peer dependency (Babylon.js v9), one `createWireface(canvas)` call. Each instance is fully independent, so a page can host as many talking heads as it has audio sources.
 
-![wireface](docs/wireface.png)
+**▶ Live demo: [styk.tv/research/wireface](https://styk.tv/research/wireface)** — the editor running in the page: play the sample voice, pick a face, shape the lips, mute a band and hear it.
 
+[![wireface](docs/wireface.png)](https://styk.tv/research/wireface)
+
+- live demo: <https://styk.tv/research/wireface>
 - repo: <https://github.com/styk-tv/wireface>
 - npm: <https://www.npmjs.com/package/wireface>
 - one source file: [`wireface.js`](wireface.js)
@@ -157,9 +160,9 @@ wf.on('speechend',   () => wf.setBehaviour('listen'));
 store(wf.getPreset());                         // keep this face's design
 ```
 
-Streamed speech is analysed the moment a chunk arrives and scheduled against the sound: measured in this repo's suite, the mouth opens 50 ms ahead of the sound, is closed 66 ms after it ends, and closes 83 ms after a cut. [`SPEC.WIREFACE.STREAM.v1.3`](SPEC.WIREFACE.STREAM.v1.3.md) has the contract.
+Streamed speech is analysed the moment a chunk arrives and scheduled against the sound: measured in this repo's suite, the mouth opens 50 ms ahead of the sound, is closed 66 ms after it ends, and closes 83 ms after a cut.
 
-Built-in behaviours: `asleep` `parked` `idle` `waiting` `busy` `listen` `speak` `attend` `important` `cut`, and the shots `point` `distant` `away` `work` `jump` `closeup` `closeup-eyes` `closeup-nose` `closeup-mouth`. Recipes, rules and the stored design format are specified in [`SPEC.WIREFACE.BEHAVIOURS.v1.2`](SPEC.WIREFACE.BEHAVIOURS.v1.2.md); [`examples/behaviours.html`](examples/behaviours.html) runs all of it with four faces.
+Built-in behaviours: `asleep` `parked` `idle` `waiting` `busy` `listen` `speak` `attend` `important` `cut`, and the shots `point` `distant` `away` `work` `jump` `closeup` `closeup-eyes` `closeup-nose` `closeup-mouth`. [`examples/behaviours.html`](examples/behaviours.html) runs all of them with four faces.
 
 ### Lip-sync methods
 
@@ -426,13 +429,6 @@ not phoneme-aligned). Combining both gives **mouth that lipsyncs from
 audio + face that emotes from explicit channels** — they layer additively
 in `computeMouthParams()` so both signals can drive the face simultaneously
 without conflict.
-
-The full grammar (channel names, ranges, smoothing, drive maps, preset
-JSON shape, invariants) is in
-[`SPEC.WIREFACE.GRAMMAR.v1.0.md`](SPEC.WIREFACE.GRAMMAR.v1.0.md).
-Babylon.js setup details (multi-instance scenes, multi-canvas pages,
-playground integration) are in
-[`SPEC.WIREFACE.BABYLON.9.0.md`](SPEC.WIREFACE.BABYLON.9.0.md).
 
 ---
 

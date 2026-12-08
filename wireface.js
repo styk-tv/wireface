@@ -248,7 +248,7 @@
        hop    height of a short bounce on entry (scene units)
        for    seconds; a transient behaviour returns to the previous one
      The first ten are states of a face in a group; the rest are shots.
-     Full table: SPEC.WIREFACE.BEHAVIOURS.v1.2.md §2. */
+     The built-in names are listed in the README. */
   const BEHAVIOURS = {
     asleep:    { yaw: 0.60, pitch: 0.10, zoom: 0.80, dim: 0.55, mood: 'sleep',    toward: false },
     parked:    { yaw: 0.65, pitch: 0.05, zoom: 0.82, dim: 0.60, mood: 'neutral',  toward: true  },
@@ -1350,7 +1350,9 @@
       for (let i = 0; i < CHANNEL_NAMES.length; i++) {
         const ch = CHANNEL_NAMES[i];
         _stateRawSnap[ch] = state[ch];
-        state[ch] = state[ch] * (channelGains[ch] || 1);
+        // 0 is a gain: the channel is off. Only what is not a number counts as 1
+        const gain = channelGains[ch];
+        state[ch] = state[ch] * (typeof gain === 'number' && gain === gain ? gain : 1);
       }
       for (let i = 0; i < _dispBuf.length; i++) {
         _dispBuf[i].x = _dispBuf[i].y = _dispBuf[i].z = 0;

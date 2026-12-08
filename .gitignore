@@ -18,3 +18,5 @@ package-lock.json
 /v011-*.png
 /v110-*.png
 /final-*.png
+# design notes are kept out of the repository
+SPEC*

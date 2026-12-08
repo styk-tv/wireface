@@ -1,6 +1,6 @@
 {
   "name": "wireface",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Minimal embeddable wireframe lipsync face renderer — drives expressive character profiles from voice or TTS audio in the browser.",
   "main": "wireface.js",
   "browser": "wireface.js",
@@ -47,7 +47,7 @@
   },
   "author": "Peter Styk",
   "license": "MIT",
-  "homepage": "https://github.com/styk-tv/wireface#readme",
+  "homepage": "https://styk.tv/research/wireface",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/styk-tv/wireface.git"

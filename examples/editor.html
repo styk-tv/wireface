@@ -172,7 +172,7 @@
   .kn.off .lab { color: var(--dim); text-decoration: line-through; }
 
   /* the player */
-  #bar { width: min(100%, 760px); display: flex; flex-direction: column; gap: 2px; padding: 0 2px; transition: opacity 0.35s; }
+  #bar { width: min(100%, 760px); display: flex; flex-direction: column; gap: 2px; padding: 0 2px; transition: opacity 0.35s; container-type: inline-size; }
   .wave-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; }
   .wave-row .t { font-size: 9.5px; letter-spacing: 0.06em; font-variant-numeric: tabular-nums; color: rgba(var(--ink), 0.6); min-width: 50px; }
   .wave-row .t.tot { text-align: right; color: rgba(var(--ink), 0.36); }
@@ -182,7 +182,14 @@
   #hoverhead { position: absolute; top: 4px; bottom: 4px; width: 1px; margin-left: -0.5px; background: rgba(var(--ink), 0.5); pointer-events: none; display: none; }
   #hoverhead span { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); font-size: 8.5px; letter-spacing: 0.06em; color: rgba(var(--ink), 0.85); padding-bottom: 1px; }
   #timeline:hover #hoverhead { display: block; }
-  .ctl-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; }
+  /* the views on the right are never squeezed: the sound's name on the left gives way to them */
+  .ctl-row { display: grid; grid-template-columns: minmax(28px, 1fr) auto minmax(min-content, 1fr); align-items: center; gap: 10px; }
+  /* a narrow deck: the transport on a line of its own, the sound's name and the views under it */
+  @container (max-width: 500px) {
+    .ctl-row { grid-template-columns: minmax(28px, 1fr) auto; row-gap: 0; }
+    .ctl-row .c { grid-column: 1 / -1; grid-row: 1; justify-content: center; }
+    .ctl-row .l, .ctl-row .r { grid-row: 2; }
+  }
   .ctl-row .l { display: flex; align-items: center; gap: 2px; min-width: 0; }
   .ctl-row .c { display: flex; align-items: center; gap: 6px; }
   .ctl-row .r { display: flex; align-items: center; justify-content: flex-end; min-width: 0; }
@@ -327,6 +334,7 @@
   @media (max-width: 899px) {
     .dock { bottom: var(--deck-h, 190px); }          /* the player takes the whole width: the sides end above it */
     .ctl-row { grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 0; }
+    .ctl-row .l, .ctl-row .c, .ctl-row .r { grid-column: auto; grid-row: auto; }
     #audio-name { max-width: 40vw; }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -1742,7 +1750,9 @@ function updateFace() {
   for (let i = 0; i < CHANNEL_NAMES.length; i++) {
     const ch = CHANNEL_NAMES[i];
     _stateRawSnap[ch] = state[ch];
-    state[ch] = state[ch] * (channelGains[ch] || 1);
+    // 0 is a gain: the channel is off. Only what is not a number counts as 1
+    const gain = channelGains[ch];
+    state[ch] = state[ch] * (typeof gain === 'number' && gain === gain ? gain : 1);
   }
 
   // reset displacement buffer
@@ -2205,6 +2215,7 @@ let playStartOffset = 0;
 let pausedAt = 0;
 let audioDuration = 0;
 let audioName = 'test-tone';
+let audioHint = '';      // the sound the face in use was tuned on, when it names one
 let wavePeaks = null;   // the loaded sound as 2000 peaks, 0..1, for the player's waveform
 let waveDirty = true;   // the waveform wants drawing again (new sound, new size, new colours)
 const bandMute = { low: false, mid: false, high: false, sib: false, air: false };
@@ -3759,11 +3770,9 @@ function applyPreset(p) {
   // the lip-sync method and its settings; a persona without them leaves
   // the ones in use alone, as the library's loadPreset() does
   if (p.lipSync) setLipSync(p.lipSync);
-  // audio name hint
-  if (p.audioName && p.audioName !== audioName) {
-    const t = document.getElementById('audio-name');
-    if (t) t.textContent = p.audioName + ' (re-load to play)';
-  }
+  // the sound a face was tuned on is a hint in the tooltip: the label names the sound that is loaded
+  audioHint = (p.audioName && p.audioName !== 'test-tone') ? String(p.audioName) : '';
+  showAudioName();
 }
 
 /* the store: files in the Origin Private File System where the browser has
@@ -4309,11 +4318,19 @@ function syncPlayUI() {
   updateTransportUI();
 }
 
+/* the label under the waveform: the sound that is loaded, never the one a face names */
+function showAudioName() {
+  const el = document.getElementById('audio-name');
+  if (!el) return;
+  const tone = audioName === 'test-tone';
+  el.textContent = tone ? 'built-in test tone' : audioName;
+  el.title = (tone ? 'No sound loaded: the built-in test tone plays' : audioName + ' · ' + audioDuration.toFixed(2) + ' s')
+    + (audioHint && audioHint !== audioName ? ' · this face was tuned on ' + audioHint : '');
+}
+
 /* a sound has been loaded (or the test tone built) */
 function audioLoaded() {
-  const tone = audioName === 'test-tone';
-  audioNameEl.textContent = tone ? 'built-in test tone' : audioName;
-  audioNameEl.title = tone ? 'No sound loaded: the built-in test tone plays' : audioName + ' · ' + audioDuration.toFixed(2) + ' s';
+  showAudioName();
   waveDirty = true;
   updateTransportUI();
 }
@@ -4835,7 +4852,7 @@ buildTestTone();  // make sure transport has *something* to play
 setStatus('idle', 'idle');
 
 /* expose for debugging */
-window.WIREFACE = { state, stateTarget, CHANNELS, VISEME_PARAMS, captureBuffer, scene, camera,
+window.WIREFACE = { state, stateTarget, CHANNELS, VISEME_PARAMS, get captureBuffer() { return captureBuffer; }, scene, camera,
   channelGains, renderConfig, lipSync, updateFace, faceRoot, mouthLipPaths, positions: () => _posBuf,
   transport: { playing: transportPlaying, time: transportTime, duration: transportDuration }, bandMute, stagePoint, panels,
   audio: () => ({ ctx: audioCtx, out: outGain, heard, buffer: audioBuffer }) };

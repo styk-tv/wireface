@@ -143,11 +143,17 @@ group('behaviours', async t => {
 
   const seen = []; const offBeh = wf.on('behaviour', e => seen.push(e.name + (e.returned ? '<' : '')));
   wf.setBehaviour('closeup-eyes', G); await until(() => at(0, 0, 2.4, 0.2));
+  // The hop runs on frame time and the transient on the page clock. On a slow
+  // renderer (software GL on a CI runner) frames come a quarter of a second
+  // apart: the hop is read at every frame drawn, never by the wall clock.
+  let hop = 0; const seeHop = m.scene.onAfterRenderObservable.add(() => { hop = Math.max(hop, root.position.y); });
   wf.setBehaviour('jump', { for: 0.5, glide: 0.12 });
-  t.check('jump hops', await until(() => root.position.y > 0.05, 1500), root.position.y);
-  t.check('jump is reported while it lasts', wf.getBehaviour() === 'jump');
+  const during = wf.getBehaviour();
+  t.check('jump hops', await until(() => hop > 0.005, 6000), hop);
+  t.check('jump is reported while it lasts', during === 'jump', during);
   t.check('a transient returns to the lasting behaviour', await until(() => wf.getBehaviour() === 'closeup-eyes' && at(0, 0, 2.4, 0.2)), [wf.getBehaviour(), where()]);
-  t.check('the hop lands at rest', await until(() => root.position.y === 0, 3000), root.position.y);
+  t.check('the hop lands at rest', await until(() => root.position.y === 0, 12000), root.position.y);
+  m.scene.onAfterRenderObservable.remove(seeHop);
   t.check('the behaviour event reports each change, and the return', seen.join(',') === 'closeup-eyes,jump,closeup-eyes<', seen); offBeh();
 
   wf.setBehaviour('attend', { for: 0.4, glide: 0.12 }); await sleep(150);
@@ -234,6 +240,27 @@ group('channels', async t => {
   wf.setChannel('viseme_aa', 5); t.check('values are clamped to the channel range', g('viseme_aa') === 1, g('viseme_aa'));
   wf.setChannel('nope', 1); wf.releaseChannel('nope');
   t.check('an unknown channel is ignored', wf.getChannel('nope') === 0);
+
+  // a gain scales what a channel does to the drawn face; a gain of 0 switches it off
+  // (read on the lower lip's line: the idle eyes move the mesh, never the mouth)
+  { const face = () => Array.from(m.scene.getMeshByName('mouth_l').getVerticesData('position'));
+    const moved = (a, b) => { let d = 0; for (let i = 0; i < a.length; i++) d = Math.max(d, Math.abs(a[i] - b[i])); return d; };
+    const hold = async jaw => { for (const n of wf.getChannelNames()) if (n.startsWith('viseme_') || n === 'jawOpen' || n.startsWith('eyeBlink')) wf.setChannel(n, n === 'jawOpen' ? jaw : 0, { hold: true }); await frame(); await frame(); await frame(); };
+    const gain = async v => { wf.setChannelGain('jawOpen', v); await frame(); await frame(); return moved(face(), rest); };
+    await hold(0); const rest = face();
+    await hold(0.8); const open = moved(face(), rest);
+    const half = await gain(0.5), off = await gain(0);
+    t.check('a channel gain scales what the channel does to the face', open > 0.01 && half > open * 0.3 && half < open * 0.7, [open, half]);
+    t.check('a gain of 0 switches the channel off: the face is drawn as at rest', off < open * 0.02, [open, off]);
+    t.check('…while the channel still reads its own value', near(g('jawOpen'), 0.8), g('jawOpen'));
+    const design = wf.getPreset();
+    t.check('…a preset carries the 0', design.channelGains.jawOpen === 0, design.channelGains);
+    await gain(1); wf.loadPreset(design); await frame(); await frame(); await frame();
+    t.check('…and brings it back', wf.getChannelGain('jawOpen') === 0 && moved(face(), rest) < open * 0.02, [wf.getChannelGain('jawOpen'), moved(face(), rest)]);
+    wf.setChannelGain('jawOpen', NaN); await frame(); await frame();
+    t.check('a gain that is not a number leaves the channel as it is', near(moved(face(), rest), open, open * 0.02), [open, moved(face(), rest)]);
+    wf.setChannelGain('jawOpen', 1);
+  }
   wf.dispose();
 });
 

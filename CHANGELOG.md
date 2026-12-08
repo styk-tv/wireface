@@ -6,6 +6,42 @@ Versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.5.0] — 2026-12-08
+
+The live editor gets its address, and the faults found by the first site to
+embed the 1.4 editor are mended. No call changes its signature or meaning.
+
+### Changed
+- The README leads with the live demo, [styk.tv/research/wireface](https://styk.tv/research/wireface):
+  the editor of this release's line, running in a page, with that site's faces.
+  The package's homepage, on npm, is the same page.
+- The design notes (`SPEC.WIREFACE.*`) are no longer kept in the repository;
+  the README, the examples and this changelog describe the library.
+
+### Fixed
+- **A channel gain of 0 was read as 1.** `setChannelGain(name, 0)`, and a
+  preset carrying a gain of 0, left the channel moving the face at full
+  strength (`gain || 1`). A gain of 0 now switches the channel off; only a gain
+  that is not a number counts as 1. In the editor this is what the light on
+  each channel knob sets, so a channel switched off there went on moving the
+  face, the idle sway and the blinks included (measured at a channel value of
+  0.4: `jawOpen` moved the mesh 0.0703 with its light on and 0.0703 with it
+  off; off is now the face at rest).
+- **Editor: the player's buttons ran into each other on a narrow deck** (a
+  window 900–1320 px wide with the panels open). The views on the right are no
+  longer squeezed, and under 500 px of deck the transport takes a line of its
+  own.
+- **Editor: the label under the waveform could name a sound that was not
+  loaded.** Choosing a face tuned on another sound wrote "… (re-load to play)"
+  over the loaded one, and a first open could end on "test-tone (re-load to
+  play)" with the sample voice loaded. The label now always names the loaded
+  sound; the sound a face was tuned on is a hint in its tooltip.
+- Editor: `window.WIREFACE.captureBuffer` (a handle for tests) reads the live
+  recording, not the empty one from start-up.
+- The suite's jump checks read the hop at every frame drawn, not by the wall
+  clock: on a slow software renderer (a CI runner) they had failed while the
+  face hopped as it should.
+
 ## [1.4.1] — 2026-12-05
 
 The release that carries 1.4.0's work. The `v1.4.0` tag was never published:
@@ -192,7 +228,7 @@ settings draw the face 1.3.0 drew.
 ## [1.3.0] — 2026-11-24
 
 Streamed speech on a clock. Specified in
-[`SPEC.WIREFACE.STREAM.v1.3`](SPEC.WIREFACE.STREAM.v1.3.md). Additive: every
+`SPEC.WIREFACE.STREAM.v1.3`. Additive: every
 1.2 call keeps its signature and meaning.
 
 ### Added
@@ -256,7 +292,7 @@ timeline gives 3.92 and 0.529.
 
 Behaviours, stream input and stored designs — for pages that run faces from
 live events and streamed speech. Specified in
-[`SPEC.WIREFACE.BEHAVIOURS.v1.2`](SPEC.WIREFACE.BEHAVIOURS.v1.2.md). Additive:
+`SPEC.WIREFACE.BEHAVIOURS.v1.2`. Additive:
 every 1.1.5 call keeps its signature.
 
 **Tagged, not on npm.** The registry refused the tag's publish run (an expired
@@ -438,7 +474,7 @@ Verified with playwright on the bundled Kokoro TTS sample (6 s, 60 fps):
   correct sides — no geometry change, no `faceRoot.rotation` flip,
   no view-alpha rewiring. This is the canonical Babylon answer the
   user hinted at ("find a way to flip or relax those on init"). See
-  [`SPEC.WIREFACE.BABYLON.9.0` §3](SPEC.WIREFACE.BABYLON.9.0.md#3-coordinate-system--sceneuserighthandedsystem--true).
+  `SPEC.WIREFACE.BABYLON.9.0` §3.
 
 ### Added
 - **`SPEC.WIREFACE.BABYLON.9.0.md`** — how wireface uses Babylon.
@@ -556,7 +592,7 @@ editor UI reorg + a comprehensive grammar spec.
 
 ### Changed (continued)
 - **Editor UI completely reorganised** per
-  [`SPEC.WIREFACE.GRAMMAR.v1.0` §5](SPEC.WIREFACE.GRAMMAR.v1.0.md#5-editor-ui-organisation-target).
+  `SPEC.WIREFACE.GRAMMAR.v1.0` §5.
   The single oversize "render" panel was split into eight focused panels:
   **MESH · MOUTH · EYES · JAW · OVERLAY · STYLE · COLOURS · MOOD**. Each
   panel groups a single concern. Per-feature overlay controls
@@ -637,7 +673,8 @@ Initial release.
 - CDN distribution via jsDelivr + unpkg, both indented (`wireface.js`) and
   minified (`dist/wireface.min.js`) flavors.
 
-[Unreleased]: https://github.com/styk-tv/wireface/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/styk-tv/wireface/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/styk-tv/wireface/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/styk-tv/wireface/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/styk-tv/wireface/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/styk-tv/wireface/compare/v1.2.0...v1.3.0
