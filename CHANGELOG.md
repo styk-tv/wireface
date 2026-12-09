@@ -21,12 +21,14 @@ embed the 1.4 editor are mended. No call changes its signature or meaning.
 ### Fixed
 - **A channel gain of 0 was read as 1.** `setChannelGain(name, 0)`, and a
   preset carrying a gain of 0, left the channel moving the face at full
-  strength (`gain || 1`). A gain of 0 now switches the channel off; only a gain
-  that is not a number counts as 1. In the editor this is what the light on
-  each channel knob sets, so a channel switched off there went on moving the
-  face, the idle sway and the blinks included (measured at a channel value of
-  0.4: `jawOpen` moved the mesh 0.0703 with its light on and 0.0703 with it
-  off; off is now the face at rest).
+  strength (`gain || 1`). A gain of 0 now switches the channel off: the face
+  is drawn with that channel at 0. Only a gain that is not a number counts as
+  1. In the editor this is what the light on each channel knob sets, so a
+  channel switched off there went on moving the face, the idle sway and the
+  blinks included (measured at a channel value of 0.4: `jawOpen` moved the
+  mesh 0.0703 with its light on and 0.0703 with it off; off is now the face at
+  rest). For 29 of the 30 channels, 0 is where they rest; `viseme_sil` rests
+  at 1, so switching it off takes the silence shape away instead.
 - **Editor: the player's buttons ran into each other on a narrow deck** (a
   window 900–1320 px wide with the panels open). The views on the right are no
   longer squeezed, and under 500 px of deck the transport takes a line of its
